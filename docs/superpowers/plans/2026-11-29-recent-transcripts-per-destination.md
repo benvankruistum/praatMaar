@@ -58,12 +58,15 @@ def test_active_search_dirs_default_without_destination(monkeypatch, tmp_path):
     monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
     assert active_destination_search_dirs(None, DESTS) == [tmp_path / "transcripts"]
 
+
 def test_active_search_dirs_directory_destination():
     # DESTS bevat "Project" (file_mode=new, path=new_dir)
     assert active_destination_search_dirs("Project", DESTS) == [new_dir]
 
+
 def test_active_search_dirs_append_destination_is_empty():
     assert active_destination_search_dirs("Log", DESTS) == []
+
 
 def test_active_search_dirs_unknown_name_falls_back_to_default(monkeypatch, tmp_path):
     monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
