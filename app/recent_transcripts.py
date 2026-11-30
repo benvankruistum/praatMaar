@@ -58,14 +58,15 @@ def _destination_label(
     if destinations.find_destination(active_destination, destinations_list) is None:
         name = i18n.t("tray.recent_transcripts.default_name")
     else:
-        name = str(active_destination)
+        # `&` is een mnemonic-teken in Qt-menutekst; verdubbelen toont een letterlijke `&`.
+        name = str(active_destination).replace("&", "&&")
     return i18n.t("tray.recent_transcripts.destination", name=name)
 
 
 def recent_transcript_menu_entries(
     destinations_list: list[dict[str, Any]],
     *,
-    active_destination: str | None = None,
+    active_destination: str | None,
     pyperclip_mod: Any | None,
     ui_dispatch: Callable,
 ) -> list[tuple]:

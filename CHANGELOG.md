@@ -7,6 +7,12 @@ en dit project volgt [SemVer](https://semver.org/lang/nl/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Recente transcripts** (tray en pill) tonen alleen de transcripts van de
+  actieve bestemming, met de bestemmingsnaam als label bovenaan. Bij een
+  bestemming die aan één bestand toevoegt blijft de lijst leeg.
+
 ## [0.8.0] - 2026-10-22
 
 ### Added

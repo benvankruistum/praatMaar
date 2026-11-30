@@ -217,4 +217,23 @@ def test_menu_entries_label_keeps_braces_in_name(monkeypatch, tmp_path) -> None:
 
     entries = _run_menu(dests, "P{0}")
 
-    assert entries[0][1].endswith("P{0}")
+    assert entries[0] == ("disabled", "Bestemming: P{0}")
+
+
+def test_menu_entries_label_escapes_ampersand_in_name(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    project = tmp_path / "rd"
+    dests = [
+        {
+            "name": "R&D",
+            "path": str(project),
+            "file_mode": destinations.FILE_MODE_NEW,
+            "append_file": "",
+            "auto_paste": False,
+        }
+    ]
+
+    entries = _run_menu(dests, "R&D")
+
+    assert entries[0] == ("disabled", "Bestemming: R&&D")
