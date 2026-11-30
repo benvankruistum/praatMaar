@@ -9,6 +9,7 @@ from pathlib import Path
 
 import destinations
 import recovery
+from app.recent_transcripts import active_destination_search_dirs
 
 
 def test_parse_transcript_stem_basic() -> None:
@@ -109,3 +110,40 @@ def test_directory_save_paths_skips_append(tmp_path: Path) -> None:
     ]
     paths = destinations.directory_save_paths(items)
     assert paths == [new_dir]
+
+
+NEW_DIR = Path("praatmaar-test-project")
+DESTS = [
+    {
+        "name": "Project",
+        "path": str(NEW_DIR),
+        "file_mode": destinations.FILE_MODE_NEW,
+        "append_file": "",
+        "auto_paste": False,
+    },
+    {
+        "name": "Log",
+        "path": "praatmaar-test-log",
+        "file_mode": destinations.FILE_MODE_APPEND,
+        "append_file": "praatmaar-test-log/log.txt",
+        "auto_paste": False,
+    },
+]
+
+
+def test_active_search_dirs_default_without_destination(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    assert active_destination_search_dirs(None, DESTS) == [tmp_path / "transcripts"]
+
+
+def test_active_search_dirs_directory_destination() -> None:
+    assert active_destination_search_dirs("Project", DESTS) == [NEW_DIR]
+
+
+def test_active_search_dirs_append_destination_is_empty() -> None:
+    assert active_destination_search_dirs("Log", DESTS) == []
+
+
+def test_active_search_dirs_unknown_name_falls_back_to_default(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    assert active_destination_search_dirs("Weg", DESTS) == [tmp_path / "transcripts"]
