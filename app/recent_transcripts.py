@@ -50,20 +50,38 @@ def copy_recent_transcript_to_clipboard(
         print(i18n.t("rec.clipboard_warn", error=exc))
 
 
+def _destination_label(
+    active_destination: str | None, destinations_list: list[dict[str, Any]]
+) -> str:
+    """Label `Bestemming: <naam>`; onbekende of ontbrekende bestemming → standaard."""
+
+    if destinations.find_destination(active_destination, destinations_list) is None:
+        name = i18n.t("tray.recent_transcripts.default_name")
+    else:
+        name = str(active_destination)
+    return i18n.t("tray.recent_transcripts.destination", name=name)
+
+
 def recent_transcript_menu_entries(
     destinations_list: list[dict[str, Any]],
     *,
+    active_destination: str | None = None,
     pyperclip_mod: Any | None,
     ui_dispatch: Callable,
 ) -> list[tuple]:
-    """Tray/pill-submenu: max. 5 recente timestamp-transcripts of empty state."""
+    """Tray/pill-submenu: bestemmingslabel, gevolgd door max. 5 recente transcripts.
 
+    Het eerste element is altijd het (uitgeschakelde) bestemmingslabel. Zonder
+    items volgt de empty-state-regel.
+    """
+
+    destination_label = ("disabled", _destination_label(active_destination, destinations_list))
     items = recovery.list_recent_transcripts(
-        active_destination_search_dirs(None, destinations_list)
+        active_destination_search_dirs(active_destination, destinations_list)
     )
     if not items:
-        return [("disabled", i18n.t("tray.recent_transcripts.empty"))]
-    entries: list[tuple] = []
+        return [destination_label, ("disabled", i18n.t("tray.recent_transcripts.empty"))]
+    entries: list[tuple] = [destination_label]
     language = i18n.ui_language()
     for item in items:
         label = recovery.format_recent_transcript_label(item, language)
