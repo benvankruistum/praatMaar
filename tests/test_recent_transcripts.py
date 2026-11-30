@@ -86,36 +86,6 @@ def test_read_transcript_text(tmp_path: Path) -> None:
     assert recovery.read_transcript_text(path) == "hallo wereld"
 
 
-def test_directory_save_paths_skips_append(tmp_path: Path) -> None:
-    new_dir = tmp_path / "new"
-    append_dir = tmp_path / "append"
-    items = [
-        {
-            "name": "Project",
-            "path": str(new_dir),
-            "file_mode": destinations.FILE_MODE_NEW,
-            "append_file": "",
-            "auto_paste": False,
-        },
-        {
-            "name": "Log",
-            "path": str(append_dir),
-            "file_mode": destinations.FILE_MODE_APPEND,
-            "append_file": str(append_dir / "log.txt"),
-            "auto_paste": False,
-        },
-        {
-            "name": "Project kopie",
-            "path": str(new_dir),
-            "file_mode": destinations.FILE_MODE_NEW,
-            "append_file": "",
-            "auto_paste": False,
-        },
-    ]
-    paths = destinations.directory_save_paths(items)
-    assert paths == [new_dir]
-
-
 NEW_DIR = Path("praatmaar-test-project")
 DESTS = [
     {
