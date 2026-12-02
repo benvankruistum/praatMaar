@@ -16,13 +16,14 @@ from PySide6.QtGui import (
     QPainterPath,
     QPaintEvent,
     QPen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import QWidget
 
 import i18n
 from ui.app import ensure_app
 from ui.marshal import ui_dispatch
-from ui.overlay_flags import apply_hud_window_flags
+from ui.overlay_flags import apply_hud_window_flags, pin_hud_above_fullscreen
 
 from ._contract import (
     CANCELLED_DURATION_MS,
@@ -185,6 +186,12 @@ class RecordingIndicator(QWidget):
     def _show_window(self) -> None:
         if not self.isVisible():
             self.show()
+        else:
+            pin_hud_above_fullscreen(self)
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        pin_hud_above_fullscreen(self)
 
     def _hide_window(self) -> None:
         if self.isVisible():
