@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import queue
@@ -20,6 +21,8 @@ from chunk_transcription import (
 from indicator import set_chunk_leds_enabled, set_queue_meter, signal_chunk_trigger
 from modules._contract import CycleEvent, CycleEventType
 from whisper_segments import collapse_repeated_phrases, decide_segment
+
+from .speaker_labels import append_deduped_speaker_notes
 
 # RMS onder deze drempel telt als stilte voor chunk-VAD (v1, eenvoudig).
 _CHUNK_SILENCE_RMS = 0.01
@@ -84,16 +87,23 @@ class IncrementalMixin:
             # Medium-model chunks kunnen tientallen seconden duren; 5s was te kort
             # waardoor finalize een enorme staart opnieuw ging Whisperen.
             whisper_thread.join(timeout=180.0)
+            if whisper_thread.is_alive():
+                _log.warning("chunk.whisper stop_join_timeout alive=True")
         self._incremental_thread = None
         self._chunk_whisper_thread = None
         self._incremental_stop = None
         if wait:
             set_chunk_leds_enabled(False)
+            drained = 0
             while True:
                 try:
-                    self._chunk_jobs.get_nowait()
+                    pending = self._chunk_jobs.get_nowait()
+                    if pending is not None:
+                        drained += 1
                 except queue.Empty:
                     break
+            if drained > 0:
+                _log.warning("chunk.whisper drained_unprocessed count=%d", drained)
 
     def _start_incremental_worker(self) -> None:
         if not self.incremental_transcription:
@@ -134,8 +144,69 @@ class IncrementalMixin:
             return np.zeros((0,), dtype=np.float32)
         return np.concatenate(chunks, axis=0).reshape(-1)
 
+    def _sync_chunk_ends_locked(self) -> list[int]:
+        ends = self._audio_chunk_ends
+        chunks = self._audio_chunks
+        if len(ends) != len(chunks):
+            ends.clear()
+            running = 0
+            for chunk in chunks:
+                running += int(chunk.shape[0])
+                ends.append(running)
+        return ends
+
     def _sample_count_locked(self) -> int:
-        return int(sum(int(chunk.shape[0]) for chunk in self._audio_chunks))
+        ends = self._sync_chunk_ends_locked()
+        return ends[-1] if ends else 0
+
+    def _slice_chunks_1d(
+        self,
+        chunks: list[Any],
+        start_sample: int,
+        end_sample: int | None = None,
+    ) -> Any:
+        np, _, _ = self._require_audio()
+        if not chunks:
+            return np.zeros((0,), dtype=np.float32)
+        ends: list[int] = []
+        running = 0
+        for chunk in chunks:
+            running += int(chunk.shape[0])
+            ends.append(running)
+        total = running
+        s = max(0, min(int(start_sample), total))
+        e = total if end_sample is None else max(s, min(int(end_sample), total))
+        if e <= s:
+            return np.zeros((0,), dtype=np.float32)
+        first_idx = bisect.bisect_right(ends, s)
+        last_idx = bisect.bisect_left(ends, e)
+        base_sample = ends[first_idx - 1] if first_idx > 0 else 0
+        joined = self._concat_audio(chunks[first_idx : last_idx + 1])
+        rel_start = s - base_sample
+        return joined[rel_start : rel_start + (e - s)]
+
+    def _slice_recorded_audio(
+        self,
+        start_sample: int,
+        end_sample: int | None = None,
+    ) -> tuple[Any, int]:
+        """Haalt alleen [start_sample, end_sample) op met O(log N) lock-werk."""
+
+        np, _, _ = self._require_audio()
+        with self._lock:
+            ends = self._sync_chunk_ends_locked()
+            total = ends[-1] if ends else 0
+            s = max(0, min(int(start_sample), total))
+            e = total if end_sample is None else max(s, min(int(end_sample), total))
+            if e <= s:
+                return np.zeros((0,), dtype=np.float32), total
+            first_idx = bisect.bisect_right(ends, s)
+            last_idx = bisect.bisect_left(ends, e)
+            base_sample = ends[first_idx - 1] if first_idx > 0 else 0
+            sub_chunks = self._audio_chunks[first_idx : last_idx + 1]
+        joined = self._concat_audio(sub_chunks)
+        rel_start = s - base_sample
+        return joined[rel_start : rel_start + (e - s)], total
 
     def _rms_frames(self, audio: Any) -> list[float]:
         np, _, _ = self._require_audio()
@@ -162,50 +233,22 @@ class IncrementalMixin:
                 )
             )
 
-    def _commit_audio_slice(
-        self,
-        *,
-        audio: Any,
-        start_sample: int,
-        end_sample: int,
-        previous_text: str,
-    ) -> str | None:
-        """Whisper over [start,end) + overlap-prefix; retourneert ontdubbelde tekst."""
-
-        if end_sample <= start_sample:
-            return None
-        overlap = int(self.sample_rate * OVERLAP_SECONDS)
-        slice_start = max(0, start_sample - overlap) if previous_text else start_sample
-        piece = audio[slice_start:end_sample]
-        if piece.size == 0:
-            return None
-        try:
-            raw = self._transcribe_chunks_to_text(
-                [piece.reshape(-1, 1)],
-                origin_s=slice_start / float(self.sample_rate),
-            )
-        except Exception:
-            return None
-        if not raw:
-            return None
-        return dedupe_overlap_text(previous_text, raw) or None
-
     def _try_commit_chunk(self, reason: str) -> None:
         with self._lock:
             if not self._recording:
                 return
             session_id = self._session_id
-            chunks_copy = [chunk.copy() for chunk in self._audio_chunks]
             through = self._transcribed_through_samples
-            committed = self._committed_through_samples
-            total = self._sample_count_locked()
+            committed = max(self._committed_through_samples, self._pending_commit_samples)
             live_generation = self._live_paste_generation
 
-        if session_id is None or not chunks_copy or total <= through:
+        if session_id is None:
             return
 
-        audio = self._concat_audio(chunks_copy)
-        open_audio = audio[through:]
+        open_audio, total = self._slice_recorded_audio(through)
+        if total <= through or open_audio.size == 0:
+            return
+
         silence_s = trailing_silence_seconds(
             self._rms_frames(open_audio),
             frame_seconds=_CHUNK_FRAME_SECONDS,
@@ -245,7 +288,7 @@ class IncrementalMixin:
         )
         if window.commit_end <= window.slice_start:
             return
-        piece = audio[window.slice_start : window.commit_end]
+        piece, _ = self._slice_recorded_audio(window.slice_start, window.commit_end)
         if piece.size == 0:
             return
         overlap_seconds = (
@@ -257,6 +300,7 @@ class IncrementalMixin:
                 return
             # Cut-cursor opschuiven vóór Whisper; committed pas na succes.
             self._transcribed_through_samples = cut_end
+            self._pending_commit_samples = max(self._pending_commit_samples, window.commit_end)
 
         self._chunk_jobs.put(
             _ChunkWhisperJob(
@@ -301,21 +345,51 @@ class IncrementalMixin:
             self._publish_queue_depth()
             try:
                 self._process_chunk_job(job)
-            except Exception:
+            except Exception as exc:
+                _log.warning("chunk.whisper loop_error error=%s", type(exc).__name__)
                 continue
 
     def _process_chunk_job(self, job: _ChunkWhisperJob) -> None:
-        window_s = float(getattr(job.audio_1d, "shape", [0])[0]) / float(max(1, self.sample_rate))
+        audio_1d = job.audio_1d
+        sample_count = int(getattr(audio_1d, "shape", [0])[0])
+        slice_start = int(job.commit_end_sample) - sample_count
+        assumed_committed = max(
+            0,
+            slice_start + int(round(float(job.overlap_seconds) * self.sample_rate)),
+        )
+        with self._lock:
+            if self._session_id != job.session_id or not (self._recording or self._processing):
+                return
+            actual_committed = self._committed_through_samples
+            still_recording = self._recording
+
+        if assumed_committed > actual_committed and still_recording:
+            overlap = int(self.sample_rate * OVERLAP_SECONDS)
+            repaired_start = max(0, actual_committed - overlap) if actual_committed > 0 else 0
+            repaired, _ = self._slice_recorded_audio(repaired_start, int(job.commit_end_sample))
+            if repaired.size > 0:
+                audio_1d = repaired
+                sample_count = int(audio_1d.shape[0])
+                slice_start = repaired_start
+
+        window_s = float(sample_count) / float(max(1, self.sample_rate))
         whisper_started = time.perf_counter()
         try:
-            sample_count = int(getattr(job.audio_1d, "shape", [0])[0])
-            origin_s = (job.commit_end_sample - sample_count) / float(self.sample_rate)
-            raw = self._transcribe_chunks_to_text(
-                [job.audio_1d.reshape(-1, 1)],
-                origin_s=max(0.0, origin_s),
+            origin_s = max(0.0, slice_start / float(self.sample_rate))
+            raw, kept_notes, had_rejected_speech = self._transcribe_chunks_details(
+                [audio_1d.reshape(-1, 1)],
+                origin_s=origin_s,
+                commit_speaker_notes=False,
             )
-        except Exception:
-            _log.warning("chunk.whisper failed window=%.3fs", window_s)
+        except Exception as exc:
+            with self._lock:
+                if self._session_id == job.session_id:
+                    self._pending_commit_samples = self._committed_through_samples
+            _log.warning(
+                "chunk.whisper failed window=%.3fs error=%s",
+                window_s,
+                type(exc).__name__,
+            )
             return
         whisper_s = time.perf_counter() - whisper_started
         ratio = (whisper_s / window_s) if window_s > 0 else 0.0
@@ -326,7 +400,20 @@ class IncrementalMixin:
             ratio,
         )
         if not raw:
-            _log.info("chunk.whisper empty window=%.3fs", window_s)
+            with self._lock:
+                if self._session_id == job.session_id and (self._recording or self._processing):
+                    if had_rejected_speech:
+                        self._pending_commit_samples = self._committed_through_samples
+                    else:
+                        self._committed_through_samples = max(
+                            self._committed_through_samples,
+                            int(job.commit_end_sample),
+                        )
+            _log.info(
+                "chunk.whisper empty window=%.3fs rejected_speech=%s",
+                window_s,
+                had_rejected_speech,
+            )
             return
 
         with self._lock:
@@ -338,7 +425,11 @@ class IncrementalMixin:
             piece_text = dedupe_overlap_text(current, raw) or ""
             if piece_text:
                 self._chunk_transcripts.append(piece_text)
-            self._committed_through_samples = int(job.commit_end_sample)
+            append_deduped_speaker_notes(self._speaker_notes, kept_notes)
+            self._committed_through_samples = max(
+                self._committed_through_samples,
+                int(job.commit_end_sample),
+            )
             combined = collapse_repeated_phrases(" ".join(self._chunk_transcripts).strip())
 
         if combined:
@@ -355,17 +446,15 @@ class IncrementalMixin:
             with self._lock:
                 if not self._recording:
                     return
-                chunks_copy = [chunk.copy() for chunk in self._audio_chunks]
                 through = self._transcribed_through_samples
 
-            if not chunks_copy:
+            open_audio, total = self._slice_recorded_audio(through)
+            if total <= through or open_audio.size == 0:
                 continue
 
-            audio = self._concat_audio(chunks_copy)
-            total = int(audio.shape[0])
             open_seconds = (total - through) / float(self.sample_rate)
             silence_s = trailing_silence_seconds(
-                self._rms_frames(audio[through:]),
+                self._rms_frames(open_audio),
                 frame_seconds=_CHUNK_FRAME_SECONDS,
                 silence_rms=_CHUNK_SILENCE_RMS,
             )
@@ -381,29 +470,58 @@ class IncrementalMixin:
                 continue
             try:
                 self._try_commit_chunk(reason)
-            except Exception:
+            except Exception as exc:
+                _log.warning("chunk.decide commit_error error=%s", type(exc).__name__)
                 continue
 
-    def _transcribe_chunks_to_text(self, chunks: list[Any], *, origin_s: float = 0.0) -> str:
-        """Transcribeert audioblokken naar tekst (incrementeel + finaal)."""
+    def _transcribe_chunks_details(
+        self,
+        chunks: list[Any],
+        *,
+        origin_s: float = 0.0,
+        commit_speaker_notes: bool = True,
+    ) -> tuple[str, list[dict[str, object]], bool]:
+        """Transcribeert audioblokken en geeft (tekst, speaker_notes, rejected_speech)."""
 
         temporary_path = self.create_temporary_wav(chunks)
         try:
+            parts: list[str] = []
+            kept_notes: list[dict[str, object]] = []
+            had_rejected_speech = False
+            no_speech_max = float(self.whisper_no_speech_threshold)
             with self._whisper.locked_model() as model:
                 segments, _info = model.transcribe(
                     str(temporary_path),
                     **self.transcribe_kwargs(),
                 )
-            parts: list[str] = []
-            for segment in segments:
-                decision = decide_segment(segment)
-                self._note_analysis_segment(decision, segment, origin_s=origin_s)
-                if decision.kept and decision.text:
-                    parts.append(decision.text)
-            return collapse_repeated_phrases(" ".join(parts))
+                for segment in segments:
+                    decision = decide_segment(segment, no_speech_max=no_speech_max)
+                    note = self._note_analysis_segment(
+                        decision,
+                        segment,
+                        origin_s=origin_s,
+                        record_speaker=commit_speaker_notes,
+                    )
+                    if decision.kept and decision.text:
+                        parts.append(decision.text)
+                        if note is not None:
+                            kept_notes.append(note)
+                    elif decision.reason in {"temperature", "compression"}:
+                        had_rejected_speech = True
+            return collapse_repeated_phrases(" ".join(parts)), kept_notes, had_rejected_speech
         finally:
             if self.delete_temp_audio and temporary_path.exists():
                 try:
                     os.remove(temporary_path)
                 except OSError:
                     pass
+
+    def _transcribe_chunks_to_text(self, chunks: list[Any], *, origin_s: float = 0.0) -> str:
+        """Transcribeert audioblokken naar tekst (incrementeel + finaal)."""
+
+        text, _notes, _rejected = self._transcribe_chunks_details(
+            chunks,
+            origin_s=origin_s,
+            commit_speaker_notes=True,
+        )
+        return text

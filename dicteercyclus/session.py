@@ -18,6 +18,7 @@ zodat tests een `FakeHost` kunnen steken.
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import tempfile
@@ -33,7 +34,10 @@ from chunk_transcription import OVERLAP_SECONDS, dedupe_overlap_text, normalize_
 from dicteercyclus.delivery import DeliveryMixin
 from dicteercyclus.incremental import _CHUNK_POLL_SECONDS, IncrementalMixin
 from dicteercyclus.mic_stream import MicStreamMixin
-from dicteercyclus.speaker_labels import format_transcript_with_speakers
+from dicteercyclus.speaker_labels import (
+    append_deduped_speaker_notes,
+    format_transcript_with_speakers,
+)
 from dicteercyclus.timing import CycleTiming, Host, NotifyFn, format_cycle_timing
 from indicator import (
     RecordingState,
@@ -62,6 +66,9 @@ from whisper_segments import (
 )
 
 __all__ = ["CycleTiming", "Host", "NotifyFn", "Opnamesessie", "format_cycle_timing"]
+
+_log = logging.getLogger(__name__)
+_MIN_UNCOMMITTED_TAIL_SECONDS = 0.25
 
 
 class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
@@ -179,6 +186,8 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
         # Device-identiteit bij laatste succesvolle open (lazy rebind).
         self._bound_device_identity: tuple[str, int] | None = None
         self._audio_chunks: list[Any] = []
+        self._audio_chunk_ends: list[int] = []
+        self._input_overflow_count: int = 0
         self._session_id: str | None = None
         self._last_partial_transcript: str | None = None
         self._chunk_transcripts: list[str] = []
@@ -187,6 +196,7 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
         self._live_paste_generation = 0
         self._transcribed_through_samples: int = 0
         self._committed_through_samples: int = 0
+        self._pending_commit_samples: int = 0
         self._analysis_notes: list[dict[str, object]] = []
         self._speaker_notes: list[dict[str, object]] = []
         self._speaker_provider: Any | None = None
@@ -298,8 +308,13 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
     def transcribe_kwargs(self) -> dict[str, Any]:
         """Faster-Whisper ``transcribe``-kwargs uit sessie-instellingen."""
 
+        language = i18n.normalize_language(
+            self.language,
+            allowed=i18n.SUPPORTED_SPEECH_LANGUAGES,
+        )
         kwargs: dict[str, Any] = {
-            "language": self.language,
+            "language": language,
+            "task": "transcribe",
             "beam_size": max(1, int(self.whisper_beam_size)),
             "vad_filter": bool(self.whisper_vad_filter),
             "condition_on_previous_text": bool(self.whisper_condition_on_previous_text),
@@ -333,6 +348,8 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
                 return
 
             self._audio_chunks = []
+            self._audio_chunk_ends = []
+            self._input_overflow_count = 0
             self._recording = True
             self._recording_started_at = time.monotonic()
             self._session_id = str(uuid.uuid4())
@@ -342,6 +359,7 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
             self._mutable_tail = ""
             self._transcribed_through_samples = 0
             self._committed_through_samples = 0
+            self._pending_commit_samples = 0
             self._analysis_notes = []
             self._speaker_notes = []
             self._reset_live_paste_state()
@@ -363,6 +381,8 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
                 self._recording = False
                 self._recording_started_at = None
                 self._audio_chunks.clear()
+                self._audio_chunk_ends.clear()
+                self._input_overflow_count = 0
             self._stop_incremental_worker(wait=False)
             message = format_recording_start_error(exc)
             print()
@@ -379,6 +399,12 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
             self._event(CycleEventType.CYCLE_IDLE, session_id=session_id)
             self._clear_session_id(session_id)
             return
+
+        # Meet de echte opnameduur vanaf het moment dat de microfoonstream open is
+        # (zodat een trage koude Bluetooth-open niet meetelt als spraaktijd).
+        with self._lock:
+            if self._recording and self._session_id == session_id:
+                self._recording_started_at = time.monotonic()
 
         self._notify(RecordingState.RECORDING, self.mode)
 
@@ -411,10 +437,13 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
         if duration < self.minimum_recording_seconds:
             with self._lock:
                 self._audio_chunks.clear()
+                self._audio_chunk_ends.clear()
+                self._input_overflow_count = 0
                 self._chunk_transcripts = []
                 self._mutable_tail = ""
                 self._transcribed_through_samples = 0
                 self._committed_through_samples = 0
+                self._pending_commit_samples = 0
                 self._reset_live_paste_state()
             # Seinen zonder join: UI blijft snappy.
             self._stop_incremental_worker(wait=False)
@@ -429,10 +458,22 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
 
         with self._lock:
             chunks_empty = not self._audio_chunks
+            overflow_count = self._input_overflow_count
+            self._input_overflow_count = 0
             if not chunks_empty:
                 self._processing = True
-                chunks_to_process = [chunk.copy() for chunk in self._audio_chunks]
-                self._audio_chunks.clear()
+                # audio_callback kopieert al per blok (indata.copy()); lijst
+                # detachen in O(1) voorkomt megabytes kopiëren onder self._lock.
+                chunks_to_process = list(self._audio_chunks)
+                self._audio_chunks = []
+                self._audio_chunk_ends = []
+
+        if overflow_count > 0:
+            _log.warning(
+                "mic.session_overflows session=%s count=%d",
+                (session_id or "")[:8],
+                overflow_count,
+            )
 
         if chunks_empty:
             self._stop_incremental_worker(wait=False)
@@ -503,6 +544,7 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
                 self._mutable_tail = ""
                 self._transcribed_through_samples = 0
                 self._committed_through_samples = 0
+                self._pending_commit_samples = 0
 
             timing = CycleTiming(
                 session_id=session_id or "",
@@ -551,24 +593,41 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
             print(i18n.t("rec.transcribing"))
             texts = list(chunk_texts)
             previous = " ".join(texts).strip()
-            audio = self._concat_audio(chunks)
-            total = int(audio.shape[0])
+            total = sum(int(chunk.shape[0]) for chunk in chunks)
             if committed_samples <= 0:
                 slice_start = 0
             else:
                 overlap = int(self.sample_rate * OVERLAP_SECONDS)
                 slice_start = max(0, min(committed_samples, total) - overlap)
-            piece_audio = audio[slice_start:total]
+            piece_audio = self._slice_chunks_1d(chunks, slice_start, total)
             tail_seconds = piece_audio.shape[0] / float(self.sample_rate)
-            ticker = self._adopt_progress_ticker(tail_seconds)
+            uncommitted_seconds = max(
+                0.0,
+                (total - min(max(0, committed_samples), total)) / float(self.sample_rate),
+            )
+            min_tail = float(self._incremental_min_seconds)
+            min_uncommitted = min(min_tail, _MIN_UNCOMMITTED_TAIL_SECONDS)
+            should_transcribe_tail = piece_audio.shape[0] > 0 and (
+                (committed_samples <= 0 and tail_seconds >= min_tail)
+                or (
+                    committed_samples > 0
+                    and uncommitted_seconds >= min_uncommitted
+                    and tail_seconds >= min_tail
+                )
+            )
+            ticker = self._adopt_progress_ticker(tail_seconds if should_transcribe_tail else 0.1)
 
-            if tail_seconds >= self._incremental_min_seconds and piece_audio.shape[0] > 0:
+            if should_transcribe_tail:
                 whisper_started = time.perf_counter()
                 try:
-                    raw = self._transcribe_chunks_to_text(
+                    raw, tail_notes, _rejected = self._transcribe_chunks_details(
                         [piece_audio.reshape(-1, 1)],
                         origin_s=slice_start / float(self.sample_rate),
+                        commit_speaker_notes=False,
                     )
+                    if tail_notes:
+                        with self._lock:
+                            append_deduped_speaker_notes(self._speaker_notes, tail_notes)
                     piece = dedupe_overlap_text(previous, raw) if raw else None
                     if piece:
                         texts.append(piece)
@@ -675,11 +734,14 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
             self._recording = False
             self._recording_started_at = None
             self._audio_chunks.clear()
+            self._audio_chunk_ends.clear()
+            self._input_overflow_count = 0
             self._last_partial_transcript = None
             self._chunk_transcripts = []
             self._mutable_tail = ""
             self._transcribed_through_samples = 0
             self._committed_through_samples = 0
+            self._pending_commit_samples = 0
             self._reset_live_paste_state()
             session_id = self._session_id
 
@@ -751,26 +813,36 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
             end_ms = int(cursor * 1000 / rate)
             provider.observe_pcm(session_id, samples.tobytes(), start_ms, end_ms, rate)
 
-    def _note_analysis_segment(self, decision: Any, segment: object, *, origin_s: float) -> None:
+    def _note_analysis_segment(
+        self,
+        decision: Any,
+        segment: object,
+        *,
+        origin_s: float,
+        record_speaker: bool = True,
+    ) -> dict[str, object] | None:
         """Bewaart een Whisper-oordeel voor de analyse-sidecar, niet voor de log."""
 
+        kept_note: dict[str, object] | None = None
         if decision.kept and decision.text:
-            note = segment_annotation(segment, decision, origin_s=origin_s)
-            session_id = self._session_id
-            with self._lock:
-                if self._session_id == session_id:
-                    self._speaker_notes.append(note)
+            kept_note = segment_annotation(segment, decision, origin_s=origin_s)
+            if record_speaker:
+                session_id = self._session_id
+                with self._lock:
+                    if self._session_id == session_id:
+                        self._speaker_notes.append(kept_note)
 
         if self._keep_analysis_audio is None:
-            return
+            return kept_note
         if not decision.text and not decision.reason:
-            return
-        note = segment_annotation(segment, decision, origin_s=origin_s)
+            return kept_note
+        note = kept_note or segment_annotation(segment, decision, origin_s=origin_s)
         session_id = self._session_id
         with self._lock:
             if self._session_id != session_id:
-                return
+                return kept_note
             self._analysis_notes.append(note)
+        return kept_note
 
     def _retain_analysis_copy(self, wav_path: Path, transcript: str) -> None:
         """Kopieert de opname naar de analyse-map. Het tijdelijke bestand blijft."""
@@ -882,7 +954,10 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
                     if bucket > last_logged_bucket and bucket >= 1:
                         print(i18n.t("rec.transcribing_progress", percent=bucket_source))
                         last_logged_bucket = bucket
-                    decision = decide_segment(segment)
+                    decision = decide_segment(
+                        segment,
+                        no_speech_max=float(self.whisper_no_speech_threshold),
+                    )
                     self._note_analysis_segment(decision, segment, origin_s=0.0)
                     if decision.kept and decision.text:
                         text_parts.append(decision.text)

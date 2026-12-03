@@ -212,9 +212,10 @@ def test_live_paste_pastes_chunk_deltas_not_full_transcript(
         timeout=3.0,
     )
 
-    assert clipboard == ["alfa", "beta"]
+    assert clipboard == ["alfa", " beta"]
     assert "alfa beta" not in clipboard
     assert pastes == clipboard
+    assert "".join(pastes) == "alfa beta"
     assert session._live_pasted_text == "alfa beta"
     assert len(saves) == 1
     assert saves[0].read_text(encoding="utf-8") == "alfa beta"
@@ -252,7 +253,8 @@ def test_live_paste_with_auto_paste_false_still_pastes_deltas(
         timeout=3.0,
     )
 
-    assert pastes == ["een", "twee"]
+    assert pastes == ["een", " twee"]
+    assert "".join(pastes) == "een twee"
     assert clipboard == pastes
 
 
@@ -389,9 +391,10 @@ def test_live_paste_pastes_tail_delta_once(
     )
 
     assert len(model.calls) == calls_during + 1
-    assert clipboard == ["alfa bravo", "charlie"]
+    assert clipboard == ["alfa bravo", " charlie"]
     assert "alfa bravo charlie" not in clipboard
     assert pastes == clipboard
+    assert "".join(pastes) == "alfa bravo charlie"
     assert saves[0].read_text(encoding="utf-8") == "alfa bravo charlie"
 
 
@@ -436,3 +439,24 @@ def test_live_paste_enabled_requires_both_flags(
     assert both._live_paste_enabled() is True
     assert only_inc._live_paste_enabled() is False
     assert only_live._live_paste_enabled() is False
+
+
+def test_unpasted_suffix_handles_collapsed_phrase_repeats(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+) -> None:
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=SequenceModel(["x"]),
+        clipboard=[],
+        pastes=[],
+        incremental=True,
+        live_paste=True,
+    )
+    phrase = "een twee drie vier"
+    session._live_pasted_text = f"{phrase} {phrase} {phrase}"
+    assert session._unpasted_suffix(phrase) == ""
+    assert session._unpasted_suffix(f"{phrase} slotwoord") == "slotwoord"

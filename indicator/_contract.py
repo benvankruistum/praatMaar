@@ -30,7 +30,11 @@ class RecordingState(Enum):
 # UITERLIJK (constanten — bedoeld om te tunen)
 # =========================================================
 
-INDICATOR_WIDTH = 380
+# 380 liet op Windows (Segoe) de idle-bestemming "Klantgesprekken" niet
+# naast de sprekerchip ("Sprekers") passen: de tekstkolom werd 100 px,
+# de naam 165. 460 houdt die naam heel, ook als de chip meegroeit met
+# de UI-taal. Linux-fallbackfonts zijn smaller en pasten al in 380.
+INDICATOR_WIDTH = 460
 # Twee rijen, maar de waveform blijft een dunne strook: de capsule groeit niet mee.
 INDICATOR_HEIGHT = 60
 WINDOW_ALPHA = 0.94

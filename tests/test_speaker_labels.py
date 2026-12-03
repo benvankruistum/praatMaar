@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from dicteercyclus.speaker_labels import format_transcript_with_speakers
+from dicteercyclus.speaker_labels import (
+    append_deduped_speaker_notes,
+    format_transcript_with_speakers,
+)
 
 
 class _Provider:
@@ -35,3 +38,23 @@ def test_unknown_speaker_stays_unbracketed() -> None:
 
 def test_empty_notes_return_none() -> None:
     assert format_transcript_with_speakers(_Provider(), "sessie", []) is None
+
+
+def test_append_deduped_speaker_notes_strips_overlap_and_interpolates_start() -> None:
+    existing: list[dict] = [
+        {"kept": True, "text": "alfa bravo", "start_s": 0.0, "end_s": 0.9},
+    ]
+    append_deduped_speaker_notes(
+        existing,
+        [
+            {"kept": True, "text": "alfa", "start_s": 0.5, "end_s": 0.7},
+            {"kept": True, "text": "bravo charlie", "start_s": 0.8, "end_s": 1.8},
+        ],
+    )
+    assert len(existing) == 2
+    assert existing[1]["text"] == "charlie"
+    assert existing[1]["start_s"] == 1.3
+    assert existing[1]["end_s"] == 1.8
+    assert format_transcript_with_speakers(_Provider(), "sessie", existing) == (
+        "[spk_1] alfa bravo\n[spk_2] charlie"
+    )
