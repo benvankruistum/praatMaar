@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from PySide6.QtGui import QImage, QPainter
 
-from indicator import RecordingState, set_chunk_leds_enabled, signal_chunk_trigger
+from indicator import (
+    RecordingState,
+    clear_queue_meter,
+    set_chunk_leds_enabled,
+    set_queue_meter,
+    signal_chunk_trigger,
+)
 from indicator._contract import (
     INDICATOR_HEIGHT,
     NUM_BARS,
@@ -161,3 +167,72 @@ def test_chunk_leds_paint_when_lit() -> None:
     signal_chunk_trigger("fixed")
     left = _paint_chunk_leds_at(pill, 200)
     assert left < 200
+
+
+def _render_pill(pill) -> QImage:
+    image = QImage(pill.width() or 380, INDICATOR_HEIGHT, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    try:
+        pill._paint_recording(painter)
+    finally:
+        painter.end()
+    return image
+
+
+def test_queue_meter_hidden_without_published_queue() -> None:
+    pill = _pill()
+    clear_queue_meter()
+    assert pill._queue_meter_span() == 0
+
+
+def test_queue_meter_sits_between_leds_and_mode_tag_without_overlap() -> None:
+    pill = _pill()
+    set_chunk_leds_enabled(True)
+    set_queue_meter(0, 4)
+    try:
+        pill._apply_state(RecordingState.RECORDING, "toggle")
+        span = pill._queue_meter_span()
+        assert span > 0
+        metrics = pill._mode_tag_metrics()
+        speakers = pill._speakers_rect()
+        tag = pill._mode_tag_rect()
+        assert metrics is not None and speakers is not None and tag is not None
+        meter_left = pill._recording_content_left() + pill._chunk_led_span() + 10
+        assert metrics[0] >= meter_left + span
+        assert tag.right() < speakers.left()
+    finally:
+        set_chunk_leds_enabled(False)
+
+
+def test_queue_meter_paints_and_warns_amber_when_nearly_full() -> None:
+    from PySide6.QtGui import QColor
+
+    from indicator._contract import COLOR_QUEUE_WARN
+
+    pill = _pill()
+    set_chunk_leds_enabled(True)
+    try:
+        pill._apply_state(RecordingState.RECORDING, "toggle")
+        warn = QColor(COLOR_QUEUE_WARN).rgb()
+
+        def amber_pixels() -> int:
+            image = _render_pill(pill)
+            return sum(
+                1
+                for x in range(image.width())
+                for y in range(image.height())
+                if image.pixelColor(x, y).rgb() == warn
+            )
+
+        set_queue_meter(1, 4)
+        calm = amber_pixels()
+        set_queue_meter(3, 4)
+        near = amber_pixels()
+        set_queue_meter(4, 4)
+        full = amber_pixels()
+        assert calm == 0
+        assert near > 0
+        assert full > near
+    finally:
+        set_chunk_leds_enabled(False)

@@ -7,6 +7,12 @@ en dit project volgt [SemVer](https://semver.org/lang/nl/).
 
 ## [Unreleased]
 
+### Added
+
+- **Wachtrij-meter op de opname-pill** (incrementele dictatie): toont het aantal
+  chunks dat op Whisper wacht (`diepte/capaciteit`); amber met waarschuwings-
+  driehoek bij bijna vol of vol.
+
 ## [0.8.0] - 2026-10-22
 
 ### Added
