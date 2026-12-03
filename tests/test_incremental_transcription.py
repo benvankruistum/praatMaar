@@ -787,3 +787,27 @@ def test_failed_chunk_next_window_covers_uncommitted_gap(
 
     assert seen_sizes[2] == int(session.sample_rate * 41.5)
     session.cancel()
+
+
+def test_queue_meter_reflects_real_chunk_job_queue(tmp_path: Path) -> None:
+    from dicteercyclus.incremental import CHUNK_QUEUE_CAPACITY
+    from indicator import clear_queue_meter, queue_meter_snapshot
+
+    sess = _make_session(
+        tmp_path=tmp_path,
+        events=[],
+        saves=[],
+        model=SequenceModel(),
+        incremental=True,
+    )
+    clear_queue_meter()
+    try:
+        assert queue_meter_snapshot() == (False, 0, 0)
+        sess._publish_queue_depth()
+        assert queue_meter_snapshot() == (True, 0, CHUNK_QUEUE_CAPACITY)
+        sess._chunk_jobs.put(object())
+        sess._chunk_jobs.put(object())
+        sess._publish_queue_depth()
+        assert queue_meter_snapshot() == (True, 2, CHUNK_QUEUE_CAPACITY)
+    finally:
+        clear_queue_meter()

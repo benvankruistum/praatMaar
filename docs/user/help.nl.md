@@ -104,7 +104,9 @@ Op de **naad** kunnen nog zelden woorden dubbel vallen; afgekapte woorden
 (`brandende… torts`) worden tegengehouden door die onverwerkte audiostaart.
 Werkpunt: knipmodus **vast**, chunk **20 s**, “voortbouwen op vorige tekst”
 uit. Op de status-pill tonen twee LED’s of een knip door stilte of door het
-tijdvenster kwam.
+tijdvenster kwam. Ernaast toont een wachtrij-meter (`2/4`) hoeveel chunks nog op
+Whisper wachten; bij bijna vol of vol kleurt de meter amber en verschijnt een
+waarschuwingsdriehoek — de live-tekst loopt dan achter.
 
 **Event-journal:** elke dicteercyclus wordt als JSON-regels weggeschreven in
 `%APPDATA%\praatMaar\events\events.jsonl` (macOS: Application Support). Externe

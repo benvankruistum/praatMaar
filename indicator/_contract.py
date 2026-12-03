@@ -150,6 +150,11 @@ COLOR_CHUNK_LED_IDLE = MUTED_COLOR
 COLOR_CHUNK_LED_VAD = COLOR_MEETING_DOT
 COLOR_CHUNK_LED_FIXED = COLOR_TRANSCRIBING
 CHUNK_LED_HIT_SECONDS = 1.5
+# Wachtrij-meter: amber (zoals "mislukt"), nooit rood — rood = opnemen.
+COLOR_QUEUE_OK = MUTED_COLOR
+COLOR_QUEUE_WARN = COLOR_ERROR
+# Vanaf dit aandeel van de capaciteit telt de wachtrij als bijna vol.
+QUEUE_WARN_RATIO = 0.7
 
 STATE_LABEL_KEYS = {
     RecordingState.PREPARING: "state.preparing",
@@ -355,6 +360,44 @@ _chunk_led_lock = threading.Lock()
 _chunk_leds_enabled = False
 _chunk_vad_until = 0.0
 _chunk_fixed_until = 0.0
+_queue_lock = threading.Lock()
+_queue_depth = 0
+_queue_capacity = 0
+
+
+def set_queue_meter(depth: int, capacity: int) -> None:
+    """Publiceert diepte en capaciteit van de Whisper-wachtrij (chunk-jobs).
+
+    Veilig vanaf elke thread. ``capacity <= 0`` verbergt de meter.
+    """
+
+    global _queue_depth, _queue_capacity
+    with _queue_lock:
+        _queue_capacity = max(0, int(capacity))
+        _queue_depth = max(0, int(depth))
+
+
+def clear_queue_meter() -> None:
+    set_queue_meter(0, 0)
+
+
+def queue_meter_snapshot() -> tuple[bool, int, int]:
+    """(visible, depth, capacity) — veilig vanaf de GUI-pollthread."""
+
+    with _queue_lock:
+        return _queue_capacity > 0, _queue_depth, _queue_capacity
+
+
+def queue_meter_level(depth: int, capacity: int) -> Literal["ok", "near", "full"]:
+    """``full`` bij depth >= capacity, ``near`` vanaf ``QUEUE_WARN_RATIO``."""
+
+    if capacity <= 0:
+        return "ok"
+    if depth >= capacity:
+        return "full"
+    if depth / capacity >= QUEUE_WARN_RATIO:
+        return "near"
+    return "ok"
 
 
 def set_chunk_leds_enabled(enabled: bool) -> None:
@@ -366,6 +409,8 @@ def set_chunk_leds_enabled(enabled: bool) -> None:
         if not _chunk_leds_enabled:
             _chunk_vad_until = 0.0
             _chunk_fixed_until = 0.0
+    if not enabled:
+        clear_queue_meter()
 
 
 def signal_chunk_trigger(reason: Literal["vad", "fixed"] | str) -> None:

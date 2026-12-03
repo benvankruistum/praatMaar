@@ -106,7 +106,9 @@ An **Chunk-Nähten** können Wörter noch selten doppelt erscheinen; abgeschnitt
 Wörter (`brandende… torts`) werden durch diese unverarbeitete Audio-Schwanz
 zurückgehalten. Arbeitspunkt: Schnittmodus **feste Zeit**, Chunk **20 s**,
 „Condition on previous text“ aus. Auf der Status-Pill zeigen zwei LEDs, ob ein
-Schnitt durch Stille oder durch das Zeitfenster kam.
+Schnitt durch Stille oder durch das Zeitfenster kam. Daneben zeigt eine Warteschlangen-Anzeige (`2/4`), wie viele
+Chunks noch auf Whisper warten; bei fast voll oder voll wird sie gelb-orange und
+zeigt ein Warndreieck — der Live-Text hinkt dann hinterher.
 
 **Event-Journal:** jeder Diktierzyklus wird als JSON-Zeilen nach
 `%APPDATA%\praatMaar\events\events.jsonl` geschrieben (macOS: Application Support).

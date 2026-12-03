@@ -17,7 +17,7 @@ from chunk_transcription import (
     dedupe_overlap_text,
     trailing_silence_seconds,
 )
-from indicator import set_chunk_leds_enabled, signal_chunk_trigger
+from indicator import set_chunk_leds_enabled, set_queue_meter, signal_chunk_trigger
 from modules._contract import CycleEvent, CycleEventType
 from whisper_segments import collapse_repeated_phrases, decide_segment
 
@@ -25,6 +25,10 @@ from whisper_segments import collapse_repeated_phrases, decide_segment
 _CHUNK_SILENCE_RMS = 0.01
 _CHUNK_FRAME_SECONDS = 0.05
 _CHUNK_POLL_SECONDS = 0.25
+# Zachte capaciteit van de Whisper-wachtrij, alleen voor de pill-meter: de
+# queue zelf is onbegrensd. Elke job is tot ``incremental_chunk_seconds`` audio,
+# dus bij 4 wachtende jobs loopt de live-tekst al minuten achter.
+CHUNK_QUEUE_CAPACITY = 4
 
 _log = logging.getLogger(__name__)
 
@@ -104,6 +108,7 @@ class IncrementalMixin:
             except queue.Empty:
                 break
         set_chunk_leds_enabled(True)
+        self._publish_queue_depth()
         self._incremental_stop = threading.Event()
         self._incremental_thread = threading.Thread(
             target=self._incremental_loop,
@@ -117,6 +122,11 @@ class IncrementalMixin:
         )
         self._incremental_thread.start()
         self._chunk_whisper_thread.start()
+
+    def _publish_queue_depth(self) -> None:
+        """Toont het aantal wachtende chunk-jobs (echte queue-diepte) op de pill."""
+
+        set_queue_meter(self._chunk_jobs.qsize(), CHUNK_QUEUE_CAPACITY)
 
     def _concat_audio(self, chunks: list[Any]) -> Any:
         np, _, _ = self._require_audio()
@@ -258,6 +268,7 @@ class IncrementalMixin:
                 commit_end_sample=window.commit_end,
             )
         )
+        self._publish_queue_depth()
 
     def _chunk_whisper_loop(self) -> None:
         """Verwerkt knip-jobs in volgorde: Whisper -> partial -> live-plak.
@@ -287,6 +298,7 @@ class IncrementalMixin:
                 continue
             if job is None:
                 return
+            self._publish_queue_depth()
             try:
                 self._process_chunk_job(job)
             except Exception:
