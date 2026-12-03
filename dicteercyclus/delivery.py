@@ -8,6 +8,7 @@ from pathlib import Path
 import i18n
 from destinations import match_command, resolve_auto_paste
 from modules._contract import CycleEventType
+from whisper_segments import collapse_repeated_phrases
 
 
 def transcript_chars_message(transcript: str) -> str:
@@ -47,11 +48,14 @@ class DeliveryMixin:
             return ""
         if not pasted:
             return full
-        if full == pasted:
-            return ""
-        prefix = pasted + " "
-        if full.startswith(prefix):
-            return full[len(prefix) :].strip()
+        for candidate in (pasted, collapse_repeated_phrases(pasted)):
+            if not candidate:
+                continue
+            if full == candidate:
+                return ""
+            prefix = candidate + " "
+            if full.startswith(prefix):
+                return full[len(prefix) :].strip()
         return ""
 
     def _paste_delta(self, text: str, *, generation: int | None = None) -> None:
@@ -71,9 +75,10 @@ class DeliveryMixin:
             if expected != self._live_paste_generation:
                 return
 
+            payload = f" {delta}" if self._live_pasted_text else delta
             if self._copy_text is not None:
                 try:
-                    self._copy_text(delta)
+                    self._copy_text(payload)
                 except Exception as exc:
                     print(i18n.t("rec.clipboard_warn", error=exc))
 

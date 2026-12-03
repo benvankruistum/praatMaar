@@ -22,6 +22,8 @@ from indicator import set_chunk_leds_enabled, signal_chunk_trigger
 from modules._contract import CycleEvent, CycleEventType
 from whisper_segments import collapse_repeated_phrases, decide_segment
 
+from .speaker_labels import append_deduped_speaker_notes
+
 # RMS onder deze drempel telt als stilte voor chunk-VAD (v1, eenvoudig).
 _CHUNK_SILENCE_RMS = 0.01
 _CHUNK_FRAME_SECONDS = 0.05
@@ -362,9 +364,10 @@ class IncrementalMixin:
         whisper_started = time.perf_counter()
         try:
             origin_s = max(0.0, slice_start / float(self.sample_rate))
-            raw, _kept_notes, had_rejected_speech = self._transcribe_chunks_details(
+            raw, kept_notes, had_rejected_speech = self._transcribe_chunks_details(
                 [audio_1d.reshape(-1, 1)],
                 origin_s=origin_s,
+                commit_speaker_notes=False,
             )
         except Exception as exc:
             with self._lock:
@@ -410,6 +413,7 @@ class IncrementalMixin:
             piece_text = dedupe_overlap_text(current, raw) or ""
             if piece_text:
                 self._chunk_transcripts.append(piece_text)
+            append_deduped_speaker_notes(self._speaker_notes, kept_notes)
             self._committed_through_samples = max(
                 self._committed_through_samples,
                 int(job.commit_end_sample),

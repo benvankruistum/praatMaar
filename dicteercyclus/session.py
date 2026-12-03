@@ -34,7 +34,10 @@ from chunk_transcription import OVERLAP_SECONDS, dedupe_overlap_text, normalize_
 from dicteercyclus.delivery import DeliveryMixin
 from dicteercyclus.incremental import _CHUNK_POLL_SECONDS, IncrementalMixin
 from dicteercyclus.mic_stream import MicStreamMixin
-from dicteercyclus.speaker_labels import format_transcript_with_speakers
+from dicteercyclus.speaker_labels import (
+    append_deduped_speaker_notes,
+    format_transcript_with_speakers,
+)
 from dicteercyclus.timing import CycleTiming, Host, NotifyFn, format_cycle_timing
 from indicator import (
     RecordingState,
@@ -617,10 +620,14 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
             if should_transcribe_tail:
                 whisper_started = time.perf_counter()
                 try:
-                    raw = self._transcribe_chunks_to_text(
+                    raw, tail_notes, _rejected = self._transcribe_chunks_details(
                         [piece_audio.reshape(-1, 1)],
                         origin_s=slice_start / float(self.sample_rate),
+                        commit_speaker_notes=False,
                     )
+                    if tail_notes:
+                        with self._lock:
+                            append_deduped_speaker_notes(self._speaker_notes, tail_notes)
                     piece = dedupe_overlap_text(previous, raw) if raw else None
                     if piece:
                         texts.append(piece)

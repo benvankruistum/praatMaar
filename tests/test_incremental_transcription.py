@@ -925,6 +925,60 @@ def test_chunk_whisper_iterates_lazy_segments_inside_locked_model(
     assert lock_held_on_yield == [True]
 
 
+def test_incremental_speaker_labels_dedupe_chunk_and_tail_overlaps(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+) -> None:
+    class _SegModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def transcribe(self, _path: str, **_kwargs: Any):
+            self.calls += 1
+            if self.calls == 1:
+                segs = [SimpleNamespace(text="alfa bravo", start=0.0, end=2.0, words=None)]
+            else:
+                segs = [
+                    SimpleNamespace(text="alfa bravo", start=0.0, end=1.5, words=None),
+                    SimpleNamespace(text="charlie delta", start=2.0, end=4.0, words=None),
+                ]
+            return segs, MagicMock()
+
+    class _FakeSpeakerProvider:
+        def start_session(self, _sid: str) -> None:
+            pass
+
+        def set_labeling_mode(self, _sid: str, _mode: Any) -> None:
+            pass
+
+        def observe_pcm(self, *_args: Any) -> None:
+            pass
+
+        def assign_speaker(self, segment: Any) -> Any:
+            speaker = "spk_1" if (segment.start_ms or 0) < 10_000 else "spk_2"
+            return SimpleNamespace(speaker_id=speaker)
+
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=_SegModel(),  # type: ignore[arg-type]
+        incremental=True,
+        chunk_seconds=20.0,
+    )
+    session.set_speaker_provider(lambda: _FakeSpeakerProvider())
+    session.start()
+    _feed_audio(session, seconds=20.0)
+    _wait_until(lambda: any(e.type == CycleEventType.TRANSCRIPT_PARTIAL for e in events))
+    session.stop_and_transcribe()
+    _wait_until(
+        lambda: any(e.type == CycleEventType.TRANSCRIPT_SAVED for e in events), timeout=10.0
+    )
+
+    assert saves[0].read_text(encoding="utf-8") == "[spk_1] alfa bravo\n[spk_2] charlie delta"
+
+
 def test_failed_chunk_next_window_covers_uncommitted_gap(
     tmp_path: Path,
     events: list[CycleEvent],
