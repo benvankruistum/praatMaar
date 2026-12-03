@@ -896,6 +896,35 @@ def test_slice_recorded_audio_exact_across_uneven_chunks(
         session.cancel()
 
 
+def test_chunk_whisper_iterates_lazy_segments_inside_locked_model(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+) -> None:
+    lock_held_on_yield: list[bool] = []
+    session_ref: list[Opnamesessie] = []
+
+    class _LazyGeneratorModel:
+        def transcribe(self, _path: str, **_kwargs: Any):
+            def _gen():
+                lock_held_on_yield.append(session_ref[0]._whisper._lock.locked())
+                yield SimpleNamespace(text="veilig onder lock", end=0.5, words=None)
+
+            return _gen(), MagicMock()
+
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=_LazyGeneratorModel(),  # type: ignore[arg-type]
+        incremental=True,
+    )
+    session_ref.append(session)
+    piece = np.zeros((1600, 1), dtype=np.float32)
+    assert session._transcribe_chunks_to_text([piece]) == "veilig onder lock"
+    assert lock_held_on_yield == [True]
+
+
 def test_failed_chunk_next_window_covers_uncommitted_gap(
     tmp_path: Path,
     events: list[CycleEvent],

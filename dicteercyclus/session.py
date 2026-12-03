@@ -305,8 +305,13 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
     def transcribe_kwargs(self) -> dict[str, Any]:
         """Faster-Whisper ``transcribe``-kwargs uit sessie-instellingen."""
 
+        language = i18n.normalize_language(
+            self.language,
+            allowed=i18n.SUPPORTED_SPEECH_LANGUAGES,
+        )
         kwargs: dict[str, Any] = {
-            "language": self.language,
+            "language": language,
+            "task": "transcribe",
             "beam_size": max(1, int(self.whisper_beam_size)),
             "vad_filter": bool(self.whisper_vad_filter),
             "condition_on_previous_text": bool(self.whisper_condition_on_previous_text),
@@ -942,7 +947,10 @@ class Opnamesessie(MicStreamMixin, IncrementalMixin, DeliveryMixin):
                     if bucket > last_logged_bucket and bucket >= 1:
                         print(i18n.t("rec.transcribing_progress", percent=bucket_source))
                         last_logged_bucket = bucket
-                    decision = decide_segment(segment)
+                    decision = decide_segment(
+                        segment,
+                        no_speech_max=float(self.whisper_no_speech_threshold),
+                    )
                     self._note_analysis_segment(decision, segment, origin_s=0.0)
                     if decision.kept and decision.text:
                         text_parts.append(decision.text)

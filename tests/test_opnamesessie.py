@@ -895,6 +895,7 @@ def test_stop_audio_stream_clears_bound_device_identity(
 def test_transcribe_kwargs_defaults_and_optional_prompt(session: Opnamesessie) -> None:
     kwargs = session.transcribe_kwargs()
     assert kwargs["language"] == "nl"
+    assert kwargs["task"] == "transcribe"
     assert kwargs["beam_size"] == 5
     assert kwargs["vad_filter"] is True
     assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 300}
@@ -918,6 +919,13 @@ def test_transcribe_kwargs_defaults_and_optional_prompt(session: Opnamesessie) -
     assert kwargs["hotwords"] == "Teams, Zoom"
     assert kwargs["condition_on_previous_text"] is True
     assert kwargs["no_speech_threshold"] == 0.4
+
+    session.language = "en-US"
+    assert session.transcribe_kwargs()["language"] == "en"
+    session.language = "fr"
+    assert session.transcribe_kwargs()["language"] == "nl"
+    session.language = "DE_de"
+    assert session.transcribe_kwargs()["language"] == "de"
 
 
 def test_audio_callback_tracks_input_overflow_and_logs_summary(

@@ -82,3 +82,54 @@ def test_retranscribe_rejects_outside_recovery(monkeypatch, tmp_path: Path) -> N
     dictation.shared_whisper.set_model(_FakeModel(["hi"]))
     with pytest.raises(ValueError):
         dictation.retranscribe_recovery_wav(outsider)
+
+
+def test_retranscribe_consumes_lazy_segments_under_model_lock_and_closes_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from modules import CycleEventType
+
+    monkeypatch.setattr(recovery, "config_dir", lambda: tmp_path)
+    directory = tmp_path / "recovery"
+    directory.mkdir()
+    wav = directory / "2026-01-01_120001.wav"
+    wav.write_bytes(b"RIFF")
+
+    observed_locked: list[bool] = []
+
+    class _LazyModel:
+        def transcribe(self, _path: str, **_kwargs: object):
+            def _gen():
+                # Lock is niet acquire-baar vanaf een andere thread zolang locked_model actief is.
+                observed_locked.append(dictation.shared_whisper._lock.locked())
+                yield _FakeSegment("onder lock")
+
+            return _gen(), SimpleNamespace()
+
+    monkeypatch.setattr(dictation, "session", _FakeSession())
+    dictation.shared_whisper.set_model(_LazyModel())
+    monkeypatch.setattr(dictation, "AUTO_PASTE", False)
+    monkeypatch.setattr(dictation, "_copy_to_clipboard", lambda _text: None)
+    monkeypatch.setattr(dictation, "ACTIVE_DESTINATION", None)
+    monkeypatch.setattr(dictation, "DESTINATIONS", [])
+
+    text = dictation.retranscribe_recovery_wav(wav)
+    assert text == "onder lock"
+    assert observed_locked == [True]
+
+    emitted: list[object] = []
+    monkeypatch.setattr(dictation.module_bus, "emit", lambda ev: emitted.append(ev))
+
+    class _RaisingModel:
+        def transcribe(self, _path: str, **_kwargs: object):
+            raise RuntimeError("boom")
+
+    dictation.shared_whisper.set_model(_RaisingModel())
+    with pytest.raises(RuntimeError, match="boom"):
+        dictation.retranscribe_recovery_wav(wav)
+
+    types = [ev.type for ev in emitted]  # type: ignore[attr-defined]
+    assert CycleEventType.CYCLE_TRANSCRIBING in types
+    assert CycleEventType.CYCLE_ERROR in types
+    assert types[-1] == CycleEventType.CYCLE_IDLE

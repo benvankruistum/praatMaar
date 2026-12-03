@@ -472,13 +472,14 @@ class IncrementalMixin:
             parts: list[str] = []
             kept_notes: list[dict[str, object]] = []
             had_rejected_speech = False
+            no_speech_max = float(self.whisper_no_speech_threshold)
             with self._whisper.locked_model() as model:
                 segments, _info = model.transcribe(
                     str(temporary_path),
                     **self.transcribe_kwargs(),
                 )
                 for segment in segments:
-                    decision = decide_segment(segment)
+                    decision = decide_segment(segment, no_speech_max=no_speech_max)
                     note = self._note_analysis_segment(
                         decision,
                         segment,

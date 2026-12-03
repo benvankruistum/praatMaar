@@ -62,7 +62,11 @@ class SegmentDecision:
     reason: str | None
 
 
-def decide_segment(segment: object) -> SegmentDecision:
+def decide_segment(
+    segment: object,
+    *,
+    no_speech_max: float = NO_SPEECH_MAX,
+) -> SegmentDecision:
     """Beoordeelt één segment. Een drop met reden wordt gelogd, zonder tekst."""
 
     raw = getattr(segment, "text", "")
@@ -87,7 +91,7 @@ def decide_segment(segment: object) -> SegmentDecision:
     if (
         no_speech is not None
         and avg_logprob is not None
-        and no_speech > NO_SPEECH_MAX
+        and no_speech > float(no_speech_max)
         and avg_logprob < LOG_PROB_MIN
     ):
         _log_drop("no_speech", segment)
@@ -96,10 +100,14 @@ def decide_segment(segment: object) -> SegmentDecision:
     return SegmentDecision(text=text, kept=True, reason=None)
 
 
-def reliable_segment_text(segment: object) -> str | None:
+def reliable_segment_text(
+    segment: object,
+    *,
+    no_speech_max: float = NO_SPEECH_MAX,
+) -> str | None:
     """Tekst van één segment, of ``None`` als de decode niet betrouwbaar is."""
 
-    decision = decide_segment(segment)
+    decision = decide_segment(segment, no_speech_max=no_speech_max)
     return decision.text if decision.kept else None
 
 
@@ -181,12 +189,16 @@ def _repeat_count(words: list[str], index: int, length: int) -> int:
     return count
 
 
-def join_reliable_segments(segments: Any) -> str:
+def join_reliable_segments(
+    segments: Any,
+    *,
+    no_speech_max: float = NO_SPEECH_MAX,
+) -> str:
     """Betrouwbare segmenttekst, met opeenvolgende herhaling ingekort."""
 
     parts: list[str] = []
     for segment in segments:
-        text = reliable_segment_text(segment)
+        text = reliable_segment_text(segment, no_speech_max=no_speech_max)
         if text:
             parts.append(text)
     return collapse_repeated_phrases(" ".join(parts))
