@@ -702,12 +702,14 @@ def test_failed_chunk_whisper_is_logged_without_transcript(
     assert "secret" not in caplog.text.lower()
 
 
-def test_empty_whisper_raw_does_not_advance_committed(
+def test_empty_whisper_raw_on_silence_advances_committed(
     tmp_path: Path,
     events: list[CycleEvent],
     saves: list[Path],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Echte stilte (geen afgekeurde spraaksegmenten) schuift committed wel op."""
+
     model = SequenceModel([""])
     session = _make_session(
         tmp_path=tmp_path,
@@ -722,9 +724,176 @@ def test_empty_whisper_raw_does_not_advance_committed(
     with caplog.at_level(logging.INFO, logger="dicteercyclus.incremental"):
         session._process_chunk_job(_chunk_job(session, commit_end_sample=16000))
 
-    assert session._committed_through_samples == 0
+    assert session._committed_through_samples == 16000
     assert session._chunk_transcripts == []
     assert "chunk.whisper empty" in caplog.text
+
+
+def test_rejected_speech_chunk_does_not_advance_committed(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Afgekeurd spraaksegment (bijv. compression-loop) houdt committed vast voor retry."""
+
+    class _CompressionDroppedModel:
+        def transcribe(self, path: str, **kwargs: Any) -> tuple[list[Any], Any]:
+            seg = SimpleNamespace(text="lus lus lus", compression_ratio=4.0, end=0.5)
+            return [seg], MagicMock()
+
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=_CompressionDroppedModel(),  # type: ignore[arg-type]
+        incremental=True,
+    )
+    session._session_id = "test-sid"
+    session._recording = True
+    session._pending_commit_samples = 16000
+
+    with caplog.at_level(logging.INFO, logger="dicteercyclus.incremental"):
+        session._process_chunk_job(_chunk_job(session, commit_end_sample=16000))
+
+    assert session._committed_through_samples == 0
+    assert session._pending_commit_samples == 0
+    assert session._chunk_transcripts == []
+    assert "rejected_speech=True" in caplog.text
+
+
+def test_queued_chunks_do_not_grow_quadratically_when_whisper_lags(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+) -> None:
+    """Bij trage Whisper snijdt chunk 2 vanaf pending commit i.p.v. opnieuw vanaf 0."""
+
+    started_first = threading.Event()
+    release_first = threading.Event()
+
+    class _SlowFirstModel:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.lock = threading.Lock()
+
+        def transcribe(self, path: str, **kwargs: Any) -> tuple[list[Any], Any]:
+            with self.lock:
+                self.calls += 1
+                n = self.calls
+            if n == 1:
+                started_first.set()
+                release_first.wait(timeout=5.0)
+            seg = SimpleNamespace(text=f"deel{n}", end=0.5, words=None)
+            return [seg], MagicMock()
+
+    model = _SlowFirstModel()
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=model,  # type: ignore[arg-type]
+        incremental=True,
+        chunk_seconds=20.0,
+    )
+    seen_sizes: list[int] = []
+    original = session.create_temporary_wav
+
+    def spy(chunks: list[Any]) -> Path:
+        seen_sizes.append(sum(int(c.shape[0]) for c in chunks))
+        return original(chunks)
+
+    session.create_temporary_wav = spy  # type: ignore[method-assign]
+    session.start()
+    try:
+        _feed_audio(session, seconds=20.0)
+        assert started_first.wait(timeout=5.0)
+        # Terwijl chunk 1 nog in Whisper hangt, komt er nog 40s binnen (2 extra cuts).
+        _feed_audio(session, seconds=20.0)
+        _wait_until(
+            lambda: session._transcribed_through_samples >= int(session.sample_rate * 40),
+            timeout=5.0,
+        )
+        _feed_audio(session, seconds=20.0)
+        _wait_until(
+            lambda: session._transcribed_through_samples >= int(session.sample_rate * 60),
+            timeout=5.0,
+        )
+        release_first.set()
+        _wait_until(lambda: len(seen_sizes) >= 3, timeout=5.0)
+
+        # Zonder pending_commit_samples waren dit [14s, 34s, 54s]; met fix [14s, 21.5s, 21.5s].
+        assert seen_sizes[0] == int(session.sample_rate * 14.0)
+        assert seen_sizes[1] == int(session.sample_rate * 21.5)
+        assert seen_sizes[2] == int(session.sample_rate * 21.5)
+    finally:
+        release_first.set()
+        session.cancel()
+
+
+def test_stop_skips_overlap_only_tail_when_uncommitted_audio_tiny(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+) -> None:
+    """Geen extra Whisper bij stop als vrijwel alle audio al gecommit is."""
+
+    model = SequenceModel(["eerste blok", "onnodige staart"])
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=model,
+        incremental=True,
+        chunk_seconds=2.0,
+        min_seconds=1.5,
+    )
+    session.minimum_recording_seconds = 0.0
+    session.start()
+    # 2.0s < HOLD_BACK_SECONDS (6.0s) -> commit_window committ meteen tot 2.0s.
+    _feed_audio(session, seconds=2.05)
+    _wait_until(lambda: session._committed_through_samples >= int(session.sample_rate * 2.0))
+    calls_before_stop = len(model.calls)
+
+    session.stop_and_transcribe()
+    _wait_until(lambda: any(e.type == CycleEventType.TRANSCRIPT_SAVED for e in events))
+
+    assert len(model.calls) == calls_before_stop
+    assert saves[0].read_text(encoding="utf-8") == "eerste blok"
+
+
+def test_slice_recorded_audio_exact_across_uneven_chunks(
+    tmp_path: Path,
+    events: list[CycleEvent],
+    saves: list[Path],
+) -> None:
+    session = _make_session(
+        tmp_path=tmp_path,
+        events=events,
+        saves=saves,
+        model=SequenceModel(["ok"]),
+        incremental=True,
+    )
+    session.start()
+    try:
+        full = np.arange(500, dtype=np.float32)
+        offsets = [0, 73, 73, 200, 399, 500]
+        with session._lock:
+            session._audio_chunks.clear()
+            session._audio_chunk_ends.clear()
+        for a, b in zip(offsets[:-1], offsets[1:], strict=True):
+            block = full[a:b].reshape(-1, 1)
+            session.audio_callback(block, int(block.shape[0]), None, None)
+
+        for start in (0, 1, 73, 74, 200, 398, 399, 500):
+            for end in (start, start + 1, 200, 400, 500):
+                if end < start or end > 500:
+                    continue
+                sliced, total = session._slice_recorded_audio(start, end)
+                assert total == 500
+                np.testing.assert_array_equal(sliced, full[start:end])
+    finally:
+        session.cancel()
 
 
 def test_failed_chunk_next_window_covers_uncommitted_gap(

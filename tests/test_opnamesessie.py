@@ -918,3 +918,54 @@ def test_transcribe_kwargs_defaults_and_optional_prompt(session: Opnamesessie) -
     assert kwargs["hotwords"] == "Teams, Zoom"
     assert kwargs["condition_on_previous_text"] is True
     assert kwargs["no_speech_threshold"] == 0.4
+
+
+def test_audio_callback_tracks_input_overflow_and_logs_summary(
+    session: Opnamesessie,
+    sd: FakeSoundDevice,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    from types import SimpleNamespace
+
+    session.minimum_recording_seconds = 0.0
+    session.start()
+    assert sd.last_callback is not None
+    chunk = np.zeros((1600, 1), dtype=np.float32)
+    overflow_status = SimpleNamespace(input_overflow=True)
+    with caplog.at_level(logging.WARNING):
+        sd.last_callback(chunk, 1600, None, overflow_status)
+        assert session._input_overflow_count == 1
+        done = _install_cycle_done(session)
+        session.stop_and_transcribe()
+        assert done.wait(timeout=30)
+
+    assert session._input_overflow_count == 0
+    assert "mic.audio_status" in caplog.text
+    assert "mic.session_overflows" in caplog.text
+
+
+def test_cold_stream_open_latency_excluded_from_recording_duration(
+    session: Opnamesessie,
+    states: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Een trage koude mic-open mag een directe stop niet boven minimum_recording_seconds tillen."""
+
+    clock = [100.0]
+    monkeypatch.setattr("dicteercyclus.session.time.monotonic", lambda: clock[0])
+    original_ensure = session._ensure_stream
+
+    def slow_ensure() -> None:
+        original_ensure()
+        clock[0] += 1.5
+
+    monkeypatch.setattr(session, "_ensure_stream", slow_ensure)
+    session.minimum_recording_seconds = 0.5
+    session.start()
+    # Direct na RECORDING stoppen (+0.05s echte opnametijd < 0.5s minimum).
+    clock[0] += 0.05
+    session.stop_and_transcribe()
+
+    assert not session.is_processing
+    assert states[-1] == RecordingState.IDLE
