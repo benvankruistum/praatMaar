@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -12,9 +13,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import i18n
+from chunk_transcription import OVERLAP_SECONDS, dedupe_overlap_text
 from modules._contract import CycleEvent, CycleEventType
 from modules.whisper import SharedWhisper
-from whisper_segments import join_reliable_segments
+from whisper_segments import NO_SPEECH_MAX, collapse_repeated_phrases, join_reliable_segments
+
+_log = logging.getLogger(__name__)
 
 SOURCE = "file"
 SLICE_SECONDS = 30.0
@@ -236,19 +240,52 @@ class FileTranscriptionQueue:
 
         texts: list[str] = []
         slice_len = max(1, int(self._slice_seconds * self._sample_rate))
-        for start in range(0, samples.size, slice_len):
-            if self._cancel.is_set() and start > 0:
-                break
-            piece = samples[start : start + slice_len]
-            if piece.size == 0:
-                continue
-            chunk = self._transcribe_slice(piece)
-            if chunk is None:
-                break
-            if chunk:
-                texts.append(chunk)
+        overlap_samples = min(int(OVERLAP_SECONDS * self._sample_rate), slice_len // 2)
+        aborted_mid_file = False
+        try:
+            for start in range(0, samples.size, slice_len):
+                if self._cancel.is_set() and start > 0:
+                    aborted_mid_file = True
+                    break
+                slice_start = max(0, start - overlap_samples) if start > 0 else 0
+                piece = samples[slice_start : start + slice_len]
+                if piece.size == 0:
+                    continue
+                chunk = self._transcribe_slice(piece)
+                if chunk is None:
+                    aborted_mid_file = True
+                    break
+                if chunk:
+                    previous = " ".join(texts).strip()
+                    merged = dedupe_overlap_text(previous, chunk) if previous else chunk
+                    if merged:
+                        texts.append(merged)
+        except Exception as exc:
+            _log.warning("file_transcription.failed error=%s", type(exc).__name__)
+            self._fail_item(
+                item,
+                session_id,
+                "modules.file_transcription.transcribe_error",
+                audio_path=audio_path,
+                language=language,
+                already_transcribing=True,
+            )
+            return
 
-        transcript = " ".join(texts).strip()
+        if aborted_mid_file:
+            item.status = FileItemStatus.CANCELLED
+            self._host.emit(
+                CycleEvent(
+                    type=CycleEventType.CYCLE_IDLE,
+                    session_id=session_id,
+                    source=SOURCE,
+                    audio_path=audio_path,
+                )
+            )
+            self._notify()
+            return
+
+        transcript = collapse_repeated_phrases(" ".join(texts).strip())
         if self._cancel.is_set() and not transcript:
             item.status = FileItemStatus.CANCELLED
             self._host.emit(
@@ -328,6 +365,12 @@ class FileTranscriptionQueue:
 
     def _transcribe_slice(self, audio: Any) -> str | None:
         kwargs = dict(self._host.transcribe_kwargs())
+        raw_threshold = kwargs.get("no_speech_threshold", NO_SPEECH_MAX)
+        no_speech_max = (
+            float(raw_threshold)
+            if isinstance(raw_threshold, (int, float)) and not isinstance(raw_threshold, bool)
+            else NO_SPEECH_MAX
+        )
         while True:
             if self._cancel.is_set():
                 return None
@@ -342,7 +385,7 @@ class FileTranscriptionQueue:
                     continue
                 self._set_state(DialogState.BUSY)
                 segments, _info = model.transcribe(audio, **kwargs)
-                return _join_segments(segments)
+                return _join_segments(segments, no_speech_max=no_speech_max)
 
     def _fail_item(
         self,
@@ -392,8 +435,8 @@ class FileTranscriptionQueue:
             callback()
 
 
-def _join_segments(segments: Any) -> str:
-    return join_reliable_segments(segments)
+def _join_segments(segments: Any, *, no_speech_max: float = NO_SPEECH_MAX) -> str:
+    return join_reliable_segments(segments, no_speech_max=no_speech_max)
 
 
 def _as_1d(audio: Any) -> Any:

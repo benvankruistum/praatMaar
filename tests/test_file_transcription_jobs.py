@@ -297,3 +297,86 @@ def test_in_memory_events_may_include_audio_path(tmp_path: Path) -> None:
     assert saved.path is not None
     assert Path(saved.path).name.startswith("file_")
     assert saved.recovery_path is None
+
+
+def test_whisper_exception_fails_item_and_continues_batch(tmp_path: Path) -> None:
+    whisper = SpyWhisper()
+
+    class _FlakyFileModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def transcribe(self, _audio: Any, **_kwargs: object) -> tuple[list[object], object]:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("ctranslate2 error")
+            seg = type("_Seg", (), {"text": "tweede bestand lukt"})()
+            return [seg], object()
+
+    whisper.set_model(_FlakyFileModel())
+    queue, host = _queue(tmp_path, whisper=whisper)
+    assert queue.start([_wav(tmp_path, "bad.wav"), _wav(tmp_path, "good.wav")]) is None
+    queue.join(timeout=5)
+
+    assert queue.items[0].status is FileItemStatus.ERROR
+    assert queue.items[0].error_key == "modules.file_transcription.transcribe_error"
+    assert queue.items[1].status is FileItemStatus.DONE
+    assert queue.items[1].transcript == "tweede bestand lukt"
+    assert any(event.type is CycleEventType.CYCLE_ERROR for event in host.events)
+
+
+def test_cancel_mid_multi_slice_file_does_not_save_truncated_done(tmp_path: Path) -> None:
+    whisper = SpyWhisper()
+    model = FakeModel("eerste dertig seconden")
+    whisper.set_model(model)
+    audio = np.zeros(int(45 * SAMPLE_RATE), dtype=np.float32)
+    queue, host = _queue(
+        tmp_path,
+        whisper=whisper,
+        decode_fn=lambda _path: audio,
+        slice_seconds=30.0,
+    )
+    model.on_call = queue.cancel
+
+    assert queue.start([_wav(tmp_path, "long.wav")]) is None
+    queue.join(timeout=5)
+
+    assert queue.items[0].status is FileItemStatus.CANCELLED
+    assert queue.items[0].saved_path is None
+    assert list(host.save_dir.glob("*.txt")) == []
+    assert not any(event.type is CycleEventType.CYCLE_COMPLETED for event in host.events)
+    assert host.events[-1].type is CycleEventType.CYCLE_IDLE
+
+
+def test_slices_include_overlap_and_dedupe_seam_words(tmp_path: Path) -> None:
+    whisper = SpyWhisper()
+
+    class _SeamModel:
+        def __init__(self) -> None:
+            self.slice_lengths: list[int] = []
+
+        def transcribe(self, audio: Any, **_kwargs: object) -> tuple[list[object], object]:
+            self.slice_lengths.append(int(audio.shape[0]))
+            text = (
+                "dit is een doorlopende zin"
+                if len(self.slice_lengths) == 1
+                else "doorlopende zin met vervolg"
+            )
+            seg = type("_Seg", (), {"text": text})()
+            return [seg], object()
+
+    model = _SeamModel()
+    whisper.set_model(model)
+    audio = np.zeros(int(45 * SAMPLE_RATE), dtype=np.float32)
+    queue, _ = _queue(
+        tmp_path,
+        whisper=whisper,
+        decode_fn=lambda _path: audio,
+        slice_seconds=30.0,
+    )
+    assert queue.start([_wav(tmp_path, "seam.wav")]) is None
+    queue.join(timeout=5)
+
+    assert queue.items[0].status is FileItemStatus.DONE
+    assert queue.items[0].transcript == "dit is een doorlopende zin met vervolg"
+    assert model.slice_lengths == [30 * SAMPLE_RATE, int(16.5 * SAMPLE_RATE)]
