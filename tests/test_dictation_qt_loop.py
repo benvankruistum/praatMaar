@@ -35,6 +35,9 @@ class _FakeIndicator:
     def set_hotkey_label(self, _text: str | None) -> None:
         pass
 
+    def set_speakers_enabled(self, _enabled: bool) -> None:
+        pass
+
     def show_ready_cue(self, duration_ms: int = 4000) -> None:
         self.ready_cue_ms = duration_ms
 

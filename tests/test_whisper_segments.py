@@ -57,6 +57,14 @@ def test_no_speech_needs_low_logprob() -> None:
     assert reliable_segment_text(_seg("zeker", no_speech_prob=0.9, avg_logprob=-0.2)) == "zeker"
 
 
+def test_custom_no_speech_max_is_forwarded() -> None:
+    seg = _seg("zacht", no_speech_prob=0.45, avg_logprob=-1.2)
+    assert reliable_segment_text(seg, no_speech_max=0.6) == "zacht"
+    assert reliable_segment_text(seg, no_speech_max=0.4) is None
+    assert join_reliable_segments([seg], no_speech_max=0.4) == ""
+    assert join_reliable_segments([seg], no_speech_max=0.6) == "zacht"
+
+
 def test_drop_log_has_scores_not_transcript(caplog) -> None:
     caplog.set_level(logging.INFO)
     assert reliable_segment_text(_seg("geheim zinnetje", compression_ratio=3.0)) is None

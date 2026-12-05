@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 import time
@@ -14,6 +15,8 @@ from mic_errors import (
     format_recording_start_error,
     refresh_portaudio,
 )
+
+_log = logging.getLogger(__name__)
 
 # Eén audiobuffer is genoeg om CallbackAbort te laten landen. Langer wachten
 # houdt de sneltoets-thread vast terwijl de stream al stopt.
@@ -248,13 +251,36 @@ class MicStreamMixin:
         self._last_audio_callback_at = time.monotonic()
 
         np = self._np
-        if status:
-            print("\n" + i18n.t("rec.audio_warning", status=status))
+        overflow = bool(status) and (
+            bool(getattr(status, "input_overflow", False)) or "overflow" in str(status).lower()
+        )
+        overflow_count = 0
 
         with self._lock:
             is_recording = self._recording
             if is_recording:
-                self._audio_chunks.append(indata.copy())
+                block = indata.copy()
+                chunks = self._audio_chunks
+                ends = self._audio_chunk_ends
+                if len(ends) == len(chunks):
+                    prev_end = ends[-1] if ends else 0
+                    chunks.append(block)
+                    ends.append(prev_end + int(block.shape[0]))
+                else:
+                    chunks.append(block)
+                    self._sync_chunk_ends_locked()
+                if overflow:
+                    self._input_overflow_count += 1
+                    overflow_count = self._input_overflow_count
+
+        if status:
+            print("\n" + i18n.t("rec.audio_warning", status=status))
+            _log.warning(
+                "mic.audio_status status=%s recording=%s overflow_count=%d",
+                status,
+                is_recording,
+                overflow_count,
+            )
 
         if is_recording and frames > 0 and np is not None:
             self._push_level(float(np.sqrt(np.mean(np.square(indata)))))

@@ -8,12 +8,16 @@ from indicator import RecordingState, notify_state, push_level, reset_levels
 from indicator._contract import (
     DestinationPillModel,
     chunk_led_snapshot,
+    clear_queue_meter,
     destination_display_name,
     drain_status_queue,
     push_loopback_level,
     push_mic_level,
+    queue_meter_level,
+    queue_meter_snapshot,
     reset_source_levels,
     set_chunk_leds_enabled,
+    set_queue_meter,
     signal_chunk_trigger,
     snapshot_levels,
     snapshot_loopback_levels,
@@ -202,3 +206,40 @@ def test_chunk_leds_flash_on_trigger() -> None:
     assert enabled and vad_on and fixed_on
     set_chunk_leds_enabled(False)
     assert chunk_led_snapshot() == (False, False, False)
+
+
+def test_queue_meter_publishes_depth_and_capacity() -> None:
+    clear_queue_meter()
+    assert queue_meter_snapshot() == (False, 0, 0)
+    set_queue_meter(2, 4)
+    assert queue_meter_snapshot() == (True, 2, 4)
+    clear_queue_meter()
+    assert queue_meter_snapshot() == (False, 0, 0)
+
+
+def test_queue_meter_clamps_negative_values() -> None:
+    set_queue_meter(-3, -1)
+    assert queue_meter_snapshot() == (False, 0, 0)
+
+
+def test_queue_meter_hidden_when_chunk_leds_disabled() -> None:
+    set_queue_meter(1, 4)
+    set_chunk_leds_enabled(False)
+    assert queue_meter_snapshot() == (False, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("depth", "capacity", "level"),
+    [
+        (0, 4, "ok"),
+        (2, 4, "ok"),
+        (3, 4, "near"),
+        (4, 4, "full"),
+        (6, 4, "full"),
+        (0, 0, "ok"),
+        (7, 10, "near"),
+        (6, 10, "ok"),
+    ],
+)
+def test_queue_meter_level_thresholds(depth: int, capacity: int, level: str) -> None:
+    assert queue_meter_level(depth, capacity) == level

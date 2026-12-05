@@ -12,7 +12,7 @@ import destinations
 import i18n
 import recovery
 from modules import CycleEvent, CycleEventType
-from whisper_segments import join_reliable_segments
+from whisper_segments import NO_SPEECH_MAX, join_reliable_segments
 
 
 def save_transcript_routed(
@@ -99,12 +99,40 @@ def retranscribe_recovery_wav(
         )
     )
 
-    with shared_whisper.locked_model() as whisper_model:
-        segments, _info = whisper_model.transcribe(
-            str(resolved),
-            **session.transcribe_kwargs(),
+    kwargs = dict(session.transcribe_kwargs())
+    raw_threshold = kwargs.get("no_speech_threshold", NO_SPEECH_MAX)
+    no_speech_max = (
+        float(raw_threshold)
+        if isinstance(raw_threshold, (int, float)) and not isinstance(raw_threshold, bool)
+        else NO_SPEECH_MAX
+    )
+    try:
+        with shared_whisper.locked_model() as whisper_model:
+            segments, _info = whisper_model.transcribe(
+                str(resolved),
+                **kwargs,
+            )
+            transcript = join_reliable_segments(segments, no_speech_max=no_speech_max)
+    except Exception as exc:
+        module_bus.emit(
+            CycleEvent(
+                type=CycleEventType.CYCLE_ERROR,
+                session_id=session_id,
+                error=str(exc),
+                language=language,
+                mode=mode,
+                recovery_path=str(resolved),
+                source="recovery",
+            )
         )
-    transcript = join_reliable_segments(segments)
+        module_bus.emit(
+            CycleEvent(
+                type=CycleEventType.CYCLE_IDLE,
+                session_id=session_id,
+                source="recovery",
+            )
+        )
+        raise
     if not transcript:
         module_bus.emit(
             CycleEvent(

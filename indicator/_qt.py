@@ -16,13 +16,14 @@ from PySide6.QtGui import (
     QPainterPath,
     QPaintEvent,
     QPen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import QWidget
 
 import i18n
 from ui.app import ensure_app
 from ui.marshal import ui_dispatch
-from ui.overlay_flags import apply_hud_window_flags
+from ui.overlay_flags import apply_hud_window_flags, pin_hud_above_fullscreen
 
 from ._contract import (
     CANCELLED_DURATION_MS,
@@ -36,6 +37,8 @@ from ._contract import (
     COLOR_MEETING_TEXT,
     COLOR_OK,
     COLOR_PREPARING,
+    COLOR_QUEUE_OK,
+    COLOR_QUEUE_WARN,
     COLOR_RECORDING,
     COLOR_RECORDING_DOT,
     COLOR_TRANSCRIBING,
@@ -76,6 +79,8 @@ from ._contract import (
     mode_tag_is_filled,
     normalize_indicator_position,
     preset_indicator_xy,
+    queue_meter_level,
+    queue_meter_snapshot,
     snapshot_levels,
     state_label,
 )
@@ -91,6 +96,14 @@ _WAVE_POINT_PITCH = 3.6
 # de ruit (stilte) en stopwatch (tijdvenster) altijd tekenen.
 _CHUNK_LED_SIZE = 14.0
 _CHUNK_LED_GAP = 8.0
+# Wachtrij-meter: cellen (1 per wachtende chunk-job), "diepte/capaciteit" en
+# een waarschuwingsdriehoek zodra de wachtrij bijna of helemaal vol is.
+_QUEUE_CELL_W = 5.0
+_QUEUE_CELL_H = 10.0
+_QUEUE_CELL_GAP = 3.0
+_QUEUE_MAX_CELLS = 8
+_QUEUE_TEXT_GAP = 5
+_QUEUE_WARN_SIZE = 11.0
 SPEAKER_BUTTON_SIZE = 32
 _CHIP_PAD_X = 7
 _CHIP_GAP = 6
@@ -185,6 +198,12 @@ class RecordingIndicator(QWidget):
     def _show_window(self) -> None:
         if not self.isVisible():
             self.show()
+        else:
+            pin_hud_above_fullscreen(self)
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        pin_hud_above_fullscreen(self)
 
     def _hide_window(self) -> None:
         if self.isVisible():
@@ -492,6 +511,18 @@ class RecordingIndicator(QWidget):
             return 0
         return int(_CHUNK_LED_SIZE + _CHUNK_LED_GAP + _CHUNK_LED_SIZE)
 
+    def _queue_meter_cells(self, capacity: int) -> int:
+        return max(1, min(capacity, _QUEUE_MAX_CELLS))
+
+    def _queue_meter_span(self) -> int:
+        visible, _depth, capacity = queue_meter_snapshot()
+        if not visible:
+            return 0
+        cells = self._queue_meter_cells(capacity)
+        cells_w = cells * _QUEUE_CELL_W + (cells - 1) * _QUEUE_CELL_GAP
+        text_w = QFontMetrics(self._font(11)).horizontalAdvance(f"{capacity}/{capacity}")
+        return int(cells_w + _QUEUE_TEXT_GAP + text_w + _QUEUE_TEXT_GAP + _QUEUE_WARN_SIZE)
+
     def _recording_waveform_band(self) -> tuple[float, float, float, float]:
         """x_left, x_right, cy, max_half. Bovenaan, over de resterende breedte."""
 
@@ -546,6 +577,9 @@ class RecordingIndicator(QWidget):
             leds = self._chunk_led_span()
             if leds:
                 left += leds + 10
+            meter = self._queue_meter_span()
+            if meter:
+                left += meter + 10
             return left + self._mode_tag_width()
         if self._state == RecordingState.TRANSCRIBING:
             return self._transcribing_content_left() + self._mode_tag_width()
@@ -1150,6 +1184,10 @@ class RecordingIndicator(QWidget):
         leds = self._chunk_led_span()
         if leds:
             self._paint_chunk_leds(painter, self._recording_content_left() + leds, cy=bottom_cy)
+        meter = self._queue_meter_span()
+        if meter:
+            meter_left = self._recording_content_left() + (leds + 10 if leds else 0)
+            self._paint_queue_meter(painter, meter_left, cy=bottom_cy)
 
         speakers = self._speakers_rect()
         if speakers is not None:
@@ -1375,6 +1413,63 @@ class RecordingIndicator(QWidget):
             cy=cy,
         )
         return int(left)
+
+    def _paint_queue_meter(self, painter: QPainter, left_x: int, *, cy: float) -> int:
+        """Wachtrij van Whisper-chunks: cellen, ``diepte/capaciteit`` en waarschuwing.
+
+        Kleur versterkt alleen: bijna vol/vol krijgt óók een driehoek en vette
+        tekst, en cellen zijn gevuld versus omlijnd. Rood blijft voor opnemen.
+        Retourneert de rechterrand.
+        """
+
+        visible, depth, capacity = queue_meter_snapshot()
+        if not visible:
+            return left_x
+        level = queue_meter_level(depth, capacity)
+        color = QColor(COLOR_QUEUE_OK if level == "ok" else COLOR_QUEUE_WARN)
+        cells = self._queue_meter_cells(capacity)
+        filled = cells if depth >= capacity else min(cells, depth * cells // capacity)
+        if depth > 0 and filled == 0:
+            filled = 1
+
+        pen = QPen(color)
+        pen.setWidthF(1.2)
+        x = float(left_x)
+        for index in range(cells):
+            rect = QRectF(x, cy - _QUEUE_CELL_H / 2, _QUEUE_CELL_W, _QUEUE_CELL_H)
+            if index < filled:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(color)
+            else:
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(rect, 1.5, 1.5)
+            x += _QUEUE_CELL_W + _QUEUE_CELL_GAP
+        x += _QUEUE_TEXT_GAP - _QUEUE_CELL_GAP
+
+        text = f"{depth}/{capacity}"
+        text_w = QFontMetrics(self._font(11)).horizontalAdvance(f"{capacity}/{capacity}")
+        painter.setPen(color)
+        painter.setFont(self._font(11, bold=level != "ok"))
+        painter.drawText(
+            QRectF(x, cy - 8, text_w + 2, 16),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            text,
+        )
+        x += text_w + _QUEUE_TEXT_GAP
+
+        if level != "ok":
+            half = _QUEUE_WARN_SIZE / 2
+            tri = QPainterPath()
+            tri.moveTo(x + half, cy - half)
+            tri.lineTo(x + _QUEUE_WARN_SIZE, cy + half - 1)
+            tri.lineTo(x, cy + half - 1)
+            tri.closeSubpath()
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(tri)
+            painter.drawLine(QPointF(x + half, cy - 2), QPointF(x + half, cy + 1.5))
+        return int(x + _QUEUE_WARN_SIZE)
 
     @staticmethod
     def _resample_levels(levels: list[float], count: int) -> list[float]:

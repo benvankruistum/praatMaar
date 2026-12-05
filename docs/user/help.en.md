@@ -105,7 +105,9 @@ At **chunk boundaries** words can still occasionally duplicate; truncated
 words (`brandende… torts`) are held back by that unprocessed audio tail.
 Working point: cut mode **fixed**, chunk **20 s**, “condition on previous text”
 off. On the status pill, two LEDs show whether a cut came from silence or from
-the time window.
+the time window. Next to them a queue meter (`2/4`) shows how many chunks are
+still waiting for Whisper; when nearly full or full it turns amber and shows a
+warning triangle — the live text is then lagging behind.
 
 **Event journal:** every dictation cycle is appended as JSON lines to
 `%APPDATA%\praatMaar\events\events.jsonl` (macOS: Application Support). External
