@@ -85,8 +85,10 @@ Right-click the praatMaar icon in the system tray:
 - **Destinations** — dialog to add, edit, or remove names and folders, and set or
   clear the active destination. In that dialog you also find buttons to open the
   transcript folder or the active folder.
-- **Recent transcripts** — the last five successful dictation transcripts
-  (date/time); click to copy the text to the clipboard again (does not paste)
+- **Recent transcripts** — the last five successful dictation transcripts of the
+  active destination, named in the label above the list (date/time); click to copy
+  the text to the clipboard again (does not paste). With a destination that appends
+  to a single file, the list stays empty.
 - **Modules** — enable or disable extensions and incremental transcription
 - **Help** — this user guide
 - **Quit**

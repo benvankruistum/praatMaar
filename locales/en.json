@@ -3,6 +3,8 @@
   "tray.destinations": "Destinations",
   "tray.recent_transcripts": "Recent transcripts",
   "tray.recent_transcripts.empty": "No recent transcripts",
+  "tray.recent_transcripts.destination": "Destination: {name}",
+  "tray.recent_transcripts.default_name": "Default",
   "tray.modules": "Modules",
   "tray.help": "Help",
   "tray.quit": "Quit",

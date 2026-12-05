@@ -236,6 +236,7 @@ def run() -> None:
         get_module_tray_root_actions=lambda: d.tray_root_action_entries(list(d.module_bus.modules)),
         get_recent_transcript_entries=lambda: recent_transcript_menu_entries(
             d.DESTINATIONS,
+            active_destination=d.ACTIVE_DESTINATION,
             pyperclip_mod=d.pyperclip,
             ui_dispatch=d._ui_dispatch,
         ),

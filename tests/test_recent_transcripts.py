@@ -8,7 +8,12 @@ from datetime import datetime
 from pathlib import Path
 
 import destinations
+import i18n
 import recovery
+from app.recent_transcripts import (
+    active_destination_search_dirs,
+    recent_transcript_menu_entries,
+)
 
 
 def test_parse_transcript_stem_basic() -> None:
@@ -81,13 +86,48 @@ def test_read_transcript_text(tmp_path: Path) -> None:
     assert recovery.read_transcript_text(path) == "hallo wereld"
 
 
-def test_directory_save_paths_skips_append(tmp_path: Path) -> None:
-    new_dir = tmp_path / "new"
-    append_dir = tmp_path / "append"
-    items = [
+NEW_DIR = Path("praatmaar-test-project")
+DESTS = [
+    {
+        "name": "Project",
+        "path": str(NEW_DIR),
+        "file_mode": destinations.FILE_MODE_NEW,
+        "append_file": "",
+        "auto_paste": False,
+    },
+    {
+        "name": "Log",
+        "path": "praatmaar-test-log",
+        "file_mode": destinations.FILE_MODE_APPEND,
+        "append_file": "praatmaar-test-log/log.txt",
+        "auto_paste": False,
+    },
+]
+
+
+def test_active_search_dirs_default_without_destination(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    assert active_destination_search_dirs(None, DESTS) == [tmp_path / "transcripts"]
+
+
+def test_active_search_dirs_directory_destination() -> None:
+    assert active_destination_search_dirs("Project", DESTS) == [NEW_DIR]
+
+
+def test_active_search_dirs_append_destination_is_empty() -> None:
+    assert active_destination_search_dirs("Log", DESTS) == []
+
+
+def test_active_search_dirs_unknown_name_falls_back_to_default(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    assert active_destination_search_dirs("Weg", DESTS) == [tmp_path / "transcripts"]
+
+
+def _menu_destinations(project_dir: Path, append_dir: Path) -> list[dict]:
+    return [
         {
             "name": "Project",
-            "path": str(new_dir),
+            "path": str(project_dir),
             "file_mode": destinations.FILE_MODE_NEW,
             "append_file": "",
             "auto_paste": False,
@@ -99,13 +139,101 @@ def test_directory_save_paths_skips_append(tmp_path: Path) -> None:
             "append_file": str(append_dir / "log.txt"),
             "auto_paste": False,
         },
+    ]
+
+
+def _run_menu(destinations_list, active_destination):
+    return recent_transcript_menu_entries(
+        destinations_list,
+        active_destination=active_destination,
+        pyperclip_mod=None,
+        ui_dispatch=lambda f: f(),
+    )
+
+
+def test_menu_entries_start_with_destination_label_default(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    entries = _run_menu([], None)
+    assert entries[0] == ("disabled", "Bestemming: Standaard")
+    assert entries[1] == ("disabled", "Geen recente transcripts")
+
+
+def test_menu_entries_filter_to_active_destination(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    default = tmp_path / "transcripts"
+    project = tmp_path / "project"
+    default.mkdir()
+    project.mkdir()
+    (default / "2026-08-01_100000.txt").write_text("standaard", encoding="utf-8")
+    (project / "2026-08-10_120000.txt").write_text("project", encoding="utf-8")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: default)
+    dests = _menu_destinations(project, tmp_path / "append")
+
+    entries = _run_menu(dests, "Project")
+
+    assert len(entries) == 2
+    assert entries[0] == ("disabled", "Bestemming: Project")
+    assert entries[1][0] == "item"
+    assert "10-08-2026" in entries[1][1]
+
+
+def test_menu_entries_append_destination_shows_label_and_empty(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    dests = _menu_destinations(tmp_path / "project", tmp_path / "append")
+
+    entries = _run_menu(dests, "Log")
+
+    assert entries == [
+        ("disabled", "Bestemming: Log"),
+        ("disabled", "Geen recente transcripts"),
+    ]
+
+
+def test_menu_entries_unknown_destination_uses_default_label(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    dests = _menu_destinations(tmp_path / "project", tmp_path / "append")
+
+    entries = _run_menu(dests, "Weg")
+
+    assert entries[0] == ("disabled", "Bestemming: Standaard")
+
+
+def test_menu_entries_label_keeps_braces_in_name(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    project = tmp_path / "brace"
+    dests = [
         {
-            "name": "Project kopie",
-            "path": str(new_dir),
+            "name": "P{0}",
+            "path": str(project),
             "file_mode": destinations.FILE_MODE_NEW,
             "append_file": "",
             "auto_paste": False,
-        },
+        }
     ]
-    paths = destinations.directory_save_paths(items)
-    assert paths == [new_dir]
+
+    entries = _run_menu(dests, "P{0}")
+
+    assert entries[0] == ("disabled", "Bestemming: P{0}")
+
+
+def test_menu_entries_label_escapes_ampersand_in_name(monkeypatch, tmp_path) -> None:
+    i18n.set_ui_language("nl")
+    monkeypatch.setattr(recovery, "transcripts_dir", lambda: tmp_path / "transcripts")
+    project = tmp_path / "rd"
+    dests = [
+        {
+            "name": "R&D",
+            "path": str(project),
+            "file_mode": destinations.FILE_MODE_NEW,
+            "append_file": "",
+            "auto_paste": False,
+        }
+    ]
+
+    entries = _run_menu(dests, "R&D")
+
+    assert entries[0] == ("disabled", "Bestemming: R&&D")
