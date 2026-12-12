@@ -86,8 +86,10 @@ Rechtsklik op het praatMaar-icoon in het systeemvak:
 - **Bestemmingen** — dialoog om namen en mappen toe te voegen, te wijzigen of te
   verwijderen, en de actieve bestemming in te stellen of te wissen. In die dialoog
   vind je ook knoppen om de transcriptmap of de actieve map te openen.
-- **Recente transcripts** — de laatste vijf geslaagde dicteer-transcripts
-  (datum/tijd); klik om de tekst opnieuw op het klembord te zetten (niet plakken)
+- **Recente transcripts** — de laatste vijf geslaagde dicteer-transcripts van de
+  actieve bestemming, genoemd in het label erboven (datum/tijd); klik om de tekst
+  opnieuw op het klembord te zetten (niet plakken). Bij een bestemming die aan één
+  bestand toevoegt ("Toevoegen aan bestaand bestand") blijft de lijst leeg.
 - **Modules** — uitbreidingen en incrementele transcriptie
 - **Help** — deze gebruikershandleiding
 - **Afsluiten**

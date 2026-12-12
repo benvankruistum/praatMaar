@@ -3,6 +3,8 @@
   "tray.destinations": "Ziele",
   "tray.recent_transcripts": "Letzte Transkripte",
   "tray.recent_transcripts.empty": "Keine letzten Transkripte",
+  "tray.recent_transcripts.destination": "Ziel: {name}",
+  "tray.recent_transcripts.default_name": "Standard",
   "tray.modules": "Module",
   "tray.help": "Hilfe",
   "tray.quit": "Beenden",

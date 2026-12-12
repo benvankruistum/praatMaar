@@ -532,6 +532,7 @@ def retranscribe_recovery_wav(path: Path) -> str:
 def _recent_transcript_menu_entries() -> list[tuple]:
     return recent_transcript_menu_entries(
         DESTINATIONS,
+        active_destination=ACTIVE_DESTINATION,
         pyperclip_mod=pyperclip,
         ui_dispatch=_ui_dispatch,
     )
